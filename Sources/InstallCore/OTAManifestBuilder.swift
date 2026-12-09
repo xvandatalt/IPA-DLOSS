@@ -40,7 +40,7 @@ public enum OTAManifestBuilder {
 
     public static func itmsServicesURL(manifestURL: URL) -> URL? {
         var allowed = CharacterSet.urlQueryAllowed
-        allowed.remove(charactersIn: "&+=?")
+        allowed.remove(charactersIn: "&+=?:/")
         guard let encoded = manifestURL.absoluteString.addingPercentEncoding(withAllowedCharacters: allowed) else {
             return nil
         }
