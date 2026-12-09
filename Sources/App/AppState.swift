@@ -122,7 +122,7 @@ public final class AppState: ObservableObject {
         do {
             let (versions, updatedAccount) = try await storeClient.fetchVersionIdentifiers(
                 account: account,
-                bundleID: app.bundleId,
+                app: app,
                 guid: currentGUID
             )
             persistUpdatedAccount(updatedAccount)
@@ -131,7 +131,7 @@ public final class AppState: ObservableObject {
             account = try await acquireFreeLicenseIfNeeded(app: app, account: account)
             let (versions, updatedAccount) = try await storeClient.fetchVersionIdentifiers(
                 account: account,
-                bundleID: app.bundleId,
+                app: app,
                 guid: currentGUID
             )
             persistUpdatedAccount(updatedAccount)

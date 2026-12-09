@@ -11,9 +11,8 @@ packages:
   ZIPFoundation:
     url: https://github.com/weichsel/ZIPFoundation.git
     from: "0.9.19"
-  ApplePackage:
-    url: https://github.com/Lakr233/ApplePackage.git
-    revision: 391bfe6ee6598d73e4f94b88b38b50bd6f6ec67b
+  SAPCore:
+    path: Packages/SAPCore
 
 settings:
   base:
@@ -37,8 +36,8 @@ targets:
     dependencies:
       - package: ZIPFoundation
         product: ZIPFoundation
-      - package: ApplePackage
-        product: ApplePackage
+      - package: SAPCore
+        product: SAPCore
       - sdk: Security.framework
       - sdk: Network.framework
       - sdk: UserNotifications.framework
@@ -70,6 +69,8 @@ targets:
     dependencies:
       - target: IPA-DLOSS
       - package: ZIPFoundation
+      - package: SAPCore
+        product: SAPCore
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ipadloss.tests
