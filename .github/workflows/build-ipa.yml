@@ -31,16 +31,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Select newest Xcode 26+ and show version
+      - name: Select newest Xcode 26+ with matching iOS runtime
         run: |
-          for XCODE_APP in /Applications/Xcode_26*.app /Applications/Xcode.app; do
-            if [ -d "$XCODE_APP" ]; then
-              sudo xcode-select -s "$XCODE_APP"
-              break
-            fi
-          done
+          ls -la /Applications | grep Xcode || true
+          DEFAULT_MAJOR=$(xcodebuild -version | awk '/Xcode/{split($2,a,"."); print a[1]}')
+          if [ "${DEFAULT_MAJOR:-0}" -lt 26 ]; then
+            for XCODE_APP in $(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -r); do
+              if [ -d "$XCODE_APP" ]; then
+                sudo xcode-select -s "$XCODE_APP"
+                break
+              fi
+            done
+          fi
           xcodebuild -version
           swift --version
+          xcrun simctl list runtimes
 
       - name: Install XcodeGen
         run: brew install xcodegen
