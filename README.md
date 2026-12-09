@@ -2,7 +2,7 @@
 
 **IPA-DLOSS** (IPA Downloader Open-Source) is a clean-room, open-source SwiftUI iOS application for searching, purchasing free apps, downloading (including older versions via Version ID), sharing, and locally installing App Store `.ipa` packages using your own Apple ID — **no jailbreak required**.
 
-Inspired by the open-source [`ipatool`](https://github.com/majd/ipatool) project and designed as a fully auditable, transparent alternative to closed-source iOS IPA downloaders.
+Inspired by the open-source [`ipatool`](https://github.com/majd/ipatool) project and powered by MIT-licensed [`ApplePackage`](https://github.com/Lakr233/ApplePackage) (SAP v200 authentication & Store protocol), designed as a fully auditable, transparent alternative to closed-source iOS IPA downloaders.
 
 ---
 

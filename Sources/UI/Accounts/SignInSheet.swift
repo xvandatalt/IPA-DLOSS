@@ -66,7 +66,17 @@ struct SignInSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Button(L10n.tr("common.cancel")) { dismiss() }
+                    Button(L10n.tr("common.cancel")) {
+                        appState.resetAuthSession()
+                        dismiss()
+                    }
+                }
+            }
+            .onChange(of: email) { _ in
+                if requiresTwoFactor {
+                    requiresTwoFactor = false
+                    authCode = ""
+                    appState.resetAuthSession()
                 }
             }
         }

@@ -109,49 +109,68 @@ public final class AppState: ObservableObject {
         }
     }
 
+    public func resetAuthSession() {
+        Task {
+            await storeClient.resetAuthenticationSession()
+        }
+    }
+
     // MARK: - Downloads & Versions
 
     public func fetchVersionHistory(for app: StoreAppItem) async throws -> [String] {
-        guard let account = activeAccount else { throw StoreError.signInRequired }
+        guard var account = activeAccount else { throw StoreError.signInRequired }
         do {
-            let payload = try await storeClient.fetchDownloadPayload(account: account, appID: app.trackId, guid: currentGUID)
-            return payload.versionIdentifiers
+            let (versions, updatedAccount) = try await storeClient.fetchVersionIdentifiers(
+                account: account,
+                bundleID: app.bundleId,
+                guid: currentGUID
+            )
+            persistUpdatedAccount(updatedAccount)
+            return versions
         } catch StoreError.licenseRequired where app.isFree {
-            try await acquireFreeLicenseIfNeeded(app: app, account: account)
-            let payload = try await storeClient.fetchDownloadPayload(account: account, appID: app.trackId, guid: currentGUID)
-            return payload.versionIdentifiers
+            account = try await acquireFreeLicenseIfNeeded(app: app, account: account)
+            let (versions, updatedAccount) = try await storeClient.fetchVersionIdentifiers(
+                account: account,
+                bundleID: app.bundleId,
+                guid: currentGUID
+            )
+            persistUpdatedAccount(updatedAccount)
+            return versions
         }
     }
 
     public func downloadApp(_ app: StoreAppItem, externalVersionID: String? = nil) async {
-        guard let account = activeAccount else {
+        guard var account = activeAccount else {
             errorMessage = StoreError.signInRequired.localizedDescription
             return
         }
 
         do {
             let payload: StoreDownloadPayload
+            let updatedAccount: StoreAccount
             do {
-                payload = try await storeClient.fetchDownloadPayload(
+                (payload, updatedAccount) = try await storeClient.fetchDownloadPayload(
                     account: account,
-                    appID: app.trackId,
+                    app: app,
                     externalVersionID: externalVersionID,
                     guid: currentGUID
                 )
             } catch StoreError.licenseRequired where app.isFree {
-                try await acquireFreeLicenseIfNeeded(app: app, account: account)
-                payload = try await storeClient.fetchDownloadPayload(
+                account = try await acquireFreeLicenseIfNeeded(app: app, account: account)
+                (payload, updatedAccount) = try await storeClient.fetchDownloadPayload(
                     account: account,
-                    appID: app.trackId,
+                    app: app,
                     externalVersionID: externalVersionID,
                     guid: currentGUID
                 )
             }
 
+            persistUpdatedAccount(updatedAccount)
+
             let record = try await downloadManager.startDownload(
                 app: app,
                 payload: payload,
-                account: account,
+                account: updatedAccount,
                 requestedVersionID: externalVersionID
             )
             showToast("Downloaded \(record.name) (\(record.version))")
@@ -160,12 +179,19 @@ public final class AppState: ObservableObject {
         }
     }
 
-    private func acquireFreeLicenseIfNeeded(app: StoreAppItem, account: StoreAccount) async throws {
+    private func acquireFreeLicenseIfNeeded(app: StoreAppItem, account: StoreAccount) async throws -> StoreAccount {
         do {
-            try await storeClient.purchaseFreeApp(account: account, appID: app.trackId, guid: currentGUID)
+            let updated = try await storeClient.purchaseFreeApp(account: account, app: app, guid: currentGUID)
+            persistUpdatedAccount(updated)
+            return updated
         } catch StoreError.alreadyOwned {
-            // Safe to proceed to download
+            return account
         }
+    }
+
+    private func persistUpdatedAccount(_ account: StoreAccount) {
+        try? accountStore.saveAccount(account)
+        reloadAccounts()
     }
 
     // MARK: - Search History & Preferences

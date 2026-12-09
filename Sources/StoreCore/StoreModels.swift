@@ -25,6 +25,8 @@ public struct StoreAccount: Identifiable, Hashable, Codable, Sendable {
     public var passwordToken: String
     public var storefrontID: String
     public var pod: String?
+    public var password: String?
+    public var cookiesData: Data?
     public var lastAuthenticatedAt: Date
 
     public init(
@@ -35,6 +37,8 @@ public struct StoreAccount: Identifiable, Hashable, Codable, Sendable {
         passwordToken: String,
         storefrontID: String,
         pod: String? = nil,
+        password: String? = nil,
+        cookiesData: Data? = nil,
         lastAuthenticatedAt: Date = Date()
     ) {
         self.email = email
@@ -44,6 +48,8 @@ public struct StoreAccount: Identifiable, Hashable, Codable, Sendable {
         self.passwordToken = passwordToken
         self.storefrontID = storefrontID
         self.pod = pod
+        self.password = password
+        self.cookiesData = cookiesData
         self.lastAuthenticatedAt = lastAuthenticatedAt
     }
 

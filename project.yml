@@ -10,7 +10,10 @@ options:
 packages:
   ZIPFoundation:
     url: https://github.com/weichsel/ZIPFoundation.git
-    exactVersion: 0.9.19
+    from: "0.9.19"
+  ApplePackage:
+    url: https://github.com/Lakr233/ApplePackage.git
+    revision: 391bfe6ee6598d73e4f94b88b38b50bd6f6ec67b
 
 settings:
   base:
@@ -33,6 +36,9 @@ targets:
           - Info.plist
     dependencies:
       - package: ZIPFoundation
+        product: ZIPFoundation
+      - package: ApplePackage
+        product: ApplePackage
       - sdk: Security.framework
       - sdk: Network.framework
       - sdk: UserNotifications.framework

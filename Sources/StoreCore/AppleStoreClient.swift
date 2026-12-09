@@ -1,23 +1,12 @@
+import ApplePackage
 import Foundation
-
-/// Preserves HTTP POST method & body on Apple Store 302 redirects (required for `authenticateAccount`).
-private final class ManualRedirectDelegate: NSObject, URLSessionTaskDelegate {
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
-    ) {
-        completionHandler(nil)
-    }
-}
 
 public actor AppleStoreClient {
     public static let defaultUserAgent = "Configurator/2.20 (Macintosh; OS X 15.0; 24A335) AppleWebKit/1624.2.5.11.4"
 
     private let session: URLSession
-    private let noRedirectSession: URLSession
+    private var pendingAuthenticator: ApplePackage.Authenticator?
+    private var pendingAuthEmail: String?
 
     public init(configuration: URLSessionConfiguration = .ephemeral) {
         let stdConfig = (configuration.copy() as? URLSessionConfiguration) ?? .ephemeral
@@ -25,16 +14,11 @@ public actor AppleStoreClient {
         stdConfig.httpShouldSetCookies = true
         stdConfig.timeoutIntervalForRequest = 30
         self.session = URLSession(configuration: stdConfig)
+    }
 
-        let noRedirConfig = (configuration.copy() as? URLSessionConfiguration) ?? .ephemeral
-        noRedirConfig.httpCookieAcceptPolicy = .always
-        noRedirConfig.httpShouldSetCookies = true
-        noRedirConfig.timeoutIntervalForRequest = 30
-        self.noRedirectSession = URLSession(
-            configuration: noRedirConfig,
-            delegate: ManualRedirectDelegate(),
-            delegateQueue: nil
-        )
+    public func resetAuthenticationSession() {
+        pendingAuthenticator = nil
+        pendingAuthEmail = nil
     }
 
     // MARK: - Search & Lookup
@@ -89,7 +73,6 @@ public actor AppleStoreClient {
 
         let items = try AppleStoreResponseParser.parseSearchResults(data: data)
         if items.isEmpty, case .bundleID(let raw) = parsed {
-            // Fall back to keyword search if a dotted string wasn't actually a Bundle ID
             return try await searchKeywordFallback(raw, countryCode: countryCode, limit: clampedLimit)
         }
         return items
@@ -112,25 +95,7 @@ public actor AppleStoreClient {
         return try AppleStoreResponseParser.parseSearchResults(data: data)
     }
 
-    // MARK: - Bag & Authentication
-
-    public func fetchBagAuthEndpoint(guid: String) async -> URL {
-        guard let url = URL(string: "https://init.itunes.apple.com/bag.xml?guid=\(guid)") else {
-            return AppleStoreResponseParser.defaultAuthEndpoint
-        }
-        var request = URLRequest(url: url)
-        request.setValue(Self.defaultUserAgent, forHTTPHeaderField: "User-Agent")
-        request.setValue("application/xml", forHTTPHeaderField: "Accept")
-        do {
-            let (data, response) = try await perform(request, using: session)
-            guard (200..<300).contains(response.statusCode) else {
-                return AppleStoreResponseParser.defaultAuthEndpoint
-            }
-            return AppleStoreResponseParser.parseBagAuthEndpoint(from: data)
-        } catch {
-            return AppleStoreResponseParser.defaultAuthEndpoint
-        }
-    }
+    // MARK: - Authentication (SAP v200 Signed via ApplePackage)
 
     public func authenticate(
         email: String,
@@ -139,164 +104,231 @@ public actor AppleStoreClient {
         guid: String,
         storefrontID: String = StorefrontCatalog.defaultStorefront.id
     ) async throws -> StoreAccount {
-        let baseEndpoint = await fetchBagAuthEndpoint(guid: guid)
-        let combinedPassword = password + (authCode?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+        let normalizedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedCode = (authCode ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: " ", with: "")
 
-        let bodyDict: [String: Any] = [
-            "appleId": email,
-            "attempt": (authCode?.isEmpty == false) ? "2" : "4",
-            "createSession": "true",
-            "guid": guid,
-            "password": combinedPassword,
-            "rmp": "0",
-            "why": "signIn"
-        ]
-        let bodyData = try PropertyListSerialization.data(fromPropertyList: bodyDict, format: .xml, options: 0)
+        ApplePackage.Configuration.deviceIdentifier = guid
 
-        var currentURL = appendGUID(guid, to: baseEndpoint)
-        var lastData = Data()
-        var lastHeaders: [String: String] = [:]
-
-        // Follow up to 4 redirects while preserving HTTP POST and plist body
-        for _ in 0..<4 {
-            var request = URLRequest(url: currentURL)
-            request.httpMethod = "POST"
-            request.httpBody = bodyData
-            request.setValue("application/x-apple-plist", forHTTPHeaderField: "Content-Type")
-            request.setValue(Self.defaultUserAgent, forHTTPHeaderField: "User-Agent")
-            request.setValue("\(storefrontID)-1,29", forHTTPHeaderField: "X-Apple-Store-Front")
-
-            let (data, response) = try await perform(request, using: noRedirectSession)
-            lastData = data
-            lastHeaders = stringHeaders(from: response)
-
-            if (300..<400).contains(response.statusCode),
-               let location = lastHeaders.first(where: { $0.key.lowercased() == "location" })?.value,
-               let redirectURL = URL(string: location) {
-                currentURL = redirectURL
-                continue
-            }
-            break
+        let authenticator: ApplePackage.Authenticator
+        if !normalizedCode.isEmpty,
+           let existing = pendingAuthenticator,
+           pendingAuthEmail?.caseInsensitiveCompare(normalizedEmail) == .orderedSame {
+            // Reuse the exact SAP handshake session for the 2FA follow-up request
+            authenticator = existing
+        } else {
+            let fresh = try await ApplePackage.Authenticator()
+            pendingAuthenticator = fresh
+            pendingAuthEmail = normalizedEmail
+            authenticator = fresh
         }
 
-        return try AppleStoreResponseParser.parseAuthenticationResponse(
-            data: lastData,
-            headers: lastHeaders,
-            email: email,
-            fallbackStorefrontID: storefrontID
-        )
+        do {
+            let apAccount = try await authenticator.authenticate(
+                email: normalizedEmail,
+                password: password,
+                code: normalizedCode
+            )
+            pendingAuthenticator = nil
+            pendingAuthEmail = nil
+            return makeStoreAccount(from: apAccount, fallbackStorefrontID: storefrontID)
+        } catch ApplePackage.AuthenticationError.verificationCodeRequired {
+            throw StoreError.twoFactorRequired(
+                message: "Enter the 6-digit verification code sent to your trusted Apple device."
+            )
+        } catch {
+            // Reset stale session if non-2FA error occurred so next attempt performs a fresh SAP handshake
+            pendingAuthenticator = nil
+            pendingAuthEmail = nil
+            throw StoreError.invalidCredentials(error.localizedDescription)
+        }
     }
 
     // MARK: - Purchase Free App License
 
     public func purchaseFreeApp(
         account: StoreAccount,
-        appID: Int64,
+        app: StoreAppItem,
         guid: String
-    ) async throws {
-        let host = buyHost(for: account)
-        guard let url = URL(string: "https://\(host)/WebObjects/MZFinance.woa/wa/buyProduct") else {
-            throw StoreError.invalidURL
-        }
+    ) async throws -> StoreAccount {
+        ApplePackage.Configuration.deviceIdentifier = guid
+        var apAccount = makeApplePackageAccount(from: account)
+        let software = makeSoftware(from: app)
 
-        let payload: [String: Any] = [
-            "appExtVrsId": "0",
-            "hasAskedToFulfillPreorder": "true",
-            "buyWithoutAuthorization": "true",
-            "hasDoneAgeCheck": "true",
-            "guid": guid,
-            "needDiv": "0",
-            "origPage": "Software-\(appID)",
-            "origPageLocation": "Buy",
-            "price": "0",
-            "pricingParameters": "STDQ",
-            "productType": "C",
-            "salableAdamId": String(appID)
-        ]
-
-        let bodyData = try PropertyListSerialization.data(fromPropertyList: payload, format: .xml, options: 0)
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.httpBody = bodyData
-        request.setValue("application/x-apple-plist", forHTTPHeaderField: "Content-Type")
-        request.setValue(Self.defaultUserAgent, forHTTPHeaderField: "User-Agent")
-        request.setValue(account.dsid, forHTTPHeaderField: "X-Dsid")
-        request.setValue(account.dsid, forHTTPHeaderField: "iCloud-DSID")
-        request.setValue(account.passwordToken, forHTTPHeaderField: "X-Token")
-        request.setValue("\(account.storefrontID)-1,29", forHTTPHeaderField: "X-Apple-Store-Front")
-
-        let (data, response) = try await perform(request, using: session)
-        guard (200..<400).contains(response.statusCode) else {
-            if response.statusCode == 500 {
-                throw StoreError.licenseRequired
+        do {
+            try await ApplePackage.Purchase.purchase(account: &apAccount, app: software)
+            return makeStoreAccount(from: apAccount, fallbackStorefrontID: account.storefrontID)
+        } catch {
+            let msg = error.localizedDescription
+            if msg.localizedCaseInsensitiveContains("already") || msg.contains("5002") {
+                throw StoreError.alreadyOwned
             }
-            throw StoreError.networkFailure("Purchase request returned HTTP \(response.statusCode)")
+            if msg.localizedCaseInsensitiveContains("password token") || msg.contains("2034") || msg.contains("2042") {
+                throw StoreError.passwordTokenExpired
+            }
+            throw StoreError.invalidResponse(msg)
         }
-
-        try AppleStoreResponseParser.parsePurchaseResponse(data: data)
     }
 
-    // MARK: - Download Metadata & Version History
+    // MARK: - Version History
+
+    public func fetchVersionIdentifiers(
+        account: StoreAccount,
+        bundleID: String,
+        guid: String
+    ) async throws -> ([String], StoreAccount) {
+        ApplePackage.Configuration.deviceIdentifier = guid
+        var apAccount = makeApplePackageAccount(from: account)
+
+        do {
+            let ids = try await ApplePackage.VersionFinder.list(
+                account: &apAccount,
+                bundleIdentifier: bundleID
+            )
+            let updatedAccount = makeStoreAccount(from: apAccount, fallbackStorefrontID: account.storefrontID)
+            return (ids.reversed(), updatedAccount)
+        } catch ApplePackage.ApplePackageError.licenseRequired {
+            throw StoreError.licenseRequired
+        } catch {
+            let msg = error.localizedDescription
+            if msg.localizedCaseInsensitiveContains("password token") || msg.contains("2034") || msg.contains("2042") {
+                throw StoreError.passwordTokenExpired
+            }
+            throw StoreError.invalidResponse(msg)
+        }
+    }
+
+    // MARK: - Download Metadata & Signed CDN URL
 
     public func fetchDownloadPayload(
         account: StoreAccount,
-        appID: Int64,
+        app: StoreAppItem,
         externalVersionID: String? = nil,
         guid: String
-    ) async throws -> StoreDownloadPayload {
-        let host = buyHost(for: account)
-        guard let url = URL(string: "https://\(host)/WebObjects/MZFinance.woa/wa/volumeStoreDownloadProduct?guid=\(guid)") else {
-            throw StoreError.invalidURL
+    ) async throws -> (StoreDownloadPayload, StoreAccount) {
+        ApplePackage.Configuration.deviceIdentifier = guid
+        var apAccount = makeApplePackageAccount(from: account)
+        let software = makeSoftware(from: app)
+
+        do {
+            let output = try await ApplePackage.Download.download(
+                account: &apAccount,
+                app: software,
+                externalVersionID: externalVersionID
+            )
+            guard let downloadURL = URL(string: output.downloadURL) else {
+                throw StoreError.noDownloadDataFound
+            }
+
+            let sinfs = output.sinfs.map { StoreSinf(id: Int($0.id), data: $0.sinf) }
+            var versionIdentifiers: [String] = []
+            var extVerId: String? = externalVersionID
+            var minOS: String? = app.minimumOSVersion
+
+            if let metaDict = (try? PropertyListSerialization.propertyList(from: output.iTunesMetadata, options: [], format: nil)) as? [String: Any] {
+                if let rawVersions = metaDict["softwareVersionExternalIdentifiers"] as? [Any] {
+                    versionIdentifiers = rawVersions.map { "\($0)" }.reversed()
+                }
+                if extVerId == nil, let rawExt = metaDict["softwareVersionExternalIdentifier"] {
+                    extVerId = "\(rawExt)"
+                }
+                if let m = metaDict["minimumOSVersion"] as? String {
+                    minOS = m
+                }
+            }
+
+            let payload = StoreDownloadPayload(
+                downloadURL: downloadURL,
+                sinfs: sinfs,
+                metadataPlistData: output.iTunesMetadata,
+                bundleId: app.bundleId,
+                bundleShortVersionString: output.bundleShortVersionString,
+                bundleVersion: output.bundleVersion,
+                externalVersionId: extVerId,
+                versionIdentifiers: versionIdentifiers,
+                minimumOSVersion: minOS
+            )
+            let updatedAccount = makeStoreAccount(from: apAccount, fallbackStorefrontID: account.storefrontID)
+            return (payload, updatedAccount)
+        } catch ApplePackage.ApplePackageError.licenseRequired {
+            throw StoreError.licenseRequired
+        } catch let error as StoreError {
+            throw error
+        } catch {
+            let msg = error.localizedDescription
+            if msg.localizedCaseInsensitiveContains("password token") || msg.contains("2034") || msg.contains("2042") {
+                throw StoreError.passwordTokenExpired
+            }
+            throw StoreError.invalidResponse(msg)
         }
-
-        var payload: [String: Any] = [
-            "creditDisplay": "",
-            "guid": guid,
-            "salableAdamId": String(appID)
-        ]
-        if let verID = externalVersionID?.trimmingCharacters(in: .whitespacesAndNewlines), !verID.isEmpty {
-            payload["externalVersionId"] = verID
-        }
-
-        let bodyData = try PropertyListSerialization.data(fromPropertyList: payload, format: .xml, options: 0)
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.httpBody = bodyData
-        request.setValue("application/x-apple-plist", forHTTPHeaderField: "Content-Type")
-        request.setValue(Self.defaultUserAgent, forHTTPHeaderField: "User-Agent")
-        request.setValue(account.dsid, forHTTPHeaderField: "X-Dsid")
-        request.setValue(account.dsid, forHTTPHeaderField: "iCloud-DSID")
-        request.setValue(account.passwordToken, forHTTPHeaderField: "X-Token")
-        request.setValue("\(account.storefrontID)-1,29", forHTTPHeaderField: "X-Apple-Store-Front")
-
-        let (data, response) = try await perform(request, using: session)
-        guard (200..<400).contains(response.statusCode) else {
-            throw StoreError.networkFailure("Download request returned HTTP \(response.statusCode)")
-        }
-
-        return try AppleStoreResponseParser.parseDownloadResponse(data: data)
     }
 
-    // MARK: - Helpers
+    // MARK: - Model Converters
 
-    private func buyHost(for account: StoreAccount) -> String {
-        if let pod = account.pod?.trimmingCharacters(in: .whitespacesAndNewlines), !pod.isEmpty {
-            return "p\(pod)-buy.itunes.apple.com"
-        }
-        return "p25-buy.itunes.apple.com"
+    private func makeStoreAccount(from ap: ApplePackage.Account, fallbackStorefrontID: String) -> StoreAccount {
+        let normalizedStore = StorefrontCatalog.normalizeStorefrontID(ap.store)
+        let encodedCookies = try? JSONEncoder().encode(ap.cookie)
+        return StoreAccount(
+            email: ap.email,
+            firstName: ap.firstName,
+            lastName: ap.lastName,
+            dsid: ap.directoryServicesIdentifier,
+            passwordToken: ap.passwordToken,
+            storefrontID: normalizedStore.isEmpty ? fallbackStorefrontID : normalizedStore,
+            pod: ap.pod,
+            password: ap.password,
+            cookiesData: encodedCookies,
+            lastAuthenticatedAt: Date()
+        )
     }
 
-    private func appendGUID(_ guid: String, to url: URL) -> URL {
-        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-            return url
+    private func makeApplePackageAccount(from account: StoreAccount) -> ApplePackage.Account {
+        let cookies: [ApplePackage.Cookie]
+        if let data = account.cookiesData,
+           let decoded = try? JSONDecoder().decode([ApplePackage.Cookie].self, from: data) {
+            cookies = decoded
+        } else {
+            cookies = []
         }
-        var items = components.queryItems ?? []
-        if !items.contains(where: { $0.name == "guid" }) {
-            items.append(URLQueryItem(name: "guid", value: guid))
-            components.queryItems = items
-        }
-        return components.url ?? url
+
+        return ApplePackage.Account(
+            email: account.email,
+            password: account.password ?? "",
+            appleId: account.email,
+            store: account.storefrontID,
+            firstName: account.firstName,
+            lastName: account.lastName,
+            passwordToken: account.passwordToken,
+            directoryServicesIdentifier: account.dsid,
+            cookie: cookies,
+            pod: account.pod
+        )
     }
+
+    private func makeSoftware(from app: StoreAppItem) -> ApplePackage.Software {
+        ApplePackage.Software(
+            id: app.trackId,
+            bundleID: app.bundleId,
+            name: app.name,
+            version: app.version,
+            price: app.price,
+            artistName: app.sellerName,
+            sellerName: app.sellerName,
+            description: app.description ?? "",
+            averageUserRating: 0,
+            userRatingCount: 0,
+            artworkUrl: app.artworkURL,
+            screenshotUrls: [],
+            minimumOsVersion: app.minimumOSVersion ?? "15.0",
+            fileSizeBytes: app.fileSizeBytes.map(String.init),
+            releaseDate: "",
+            formattedPrice: app.formattedPrice,
+            primaryGenreName: "App"
+        )
+    }
+
+    // MARK: - Networking Helper
 
     private func perform(_ request: URLRequest, using session: URLSession) async throws -> (Data, HTTPURLResponse) {
         do {
@@ -310,15 +342,5 @@ public actor AppleStoreClient {
         } catch {
             throw StoreError.networkFailure(error.localizedDescription)
         }
-    }
-
-    private func stringHeaders(from response: HTTPURLResponse) -> [String: String] {
-        var result: [String: String] = [:]
-        for (key, value) in response.allHeaderFields {
-            if let k = key as? String, let v = value as? String {
-                result[k] = v
-            }
-        }
-        return result
     }
 }

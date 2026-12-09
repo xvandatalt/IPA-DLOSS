@@ -5,13 +5,19 @@ public enum AppleStoreResponseParser {
 
     /// Parses `init.itunes.apple.com/bag.xml` plist response to locate the active `authenticateAccount` endpoint.
     public static func parseBagAuthEndpoint(from data: Data) -> URL {
-        guard let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
-              let urlBag = plist["urlBag"] as? [String: Any],
-              let authString = urlBag["authenticateAccount"] as? String,
-              let url = URL(string: authString) else {
+        guard let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] else {
             return defaultAuthEndpoint
         }
-        return url
+        if let urlBag = plist["urlBag"] as? [String: Any],
+           let authString = urlBag["authenticateAccount"] as? String,
+           let url = URL(string: authString) {
+            return url
+        }
+        if let authString = plist["authenticateAccount"] as? String,
+           let url = URL(string: authString) {
+            return url
+        }
+        return defaultAuthEndpoint
     }
 
     /// Parses an Apple `authenticateAccount` XML plist response and HTTP headers into a `StoreAccount`.

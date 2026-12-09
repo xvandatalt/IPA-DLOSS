@@ -11,11 +11,12 @@ on:
       runner:
         description: 'macOS runner image'
         required: false
-        default: 'macos-15-intel'
+        default: 'macos-26-intel'
         type: choice
         options:
+          - macos-26-intel
+          - macos-26
           - macos-15-intel
-          - macos-15
           - macos-latest
 
 permissions:
@@ -24,14 +25,22 @@ permissions:
 jobs:
   test-and-build:
     name: Test & Build Unsigned IPA
-    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Show Xcode version
-        run: xcodebuild -version
+      - name: Select newest Xcode 26+ and show version
+        run: |
+          for XCODE_APP in /Applications/Xcode_26*.app /Applications/Xcode.app; do
+            if [ -d "$XCODE_APP" ]; then
+              sudo xcode-select -s "$XCODE_APP"
+              break
+            fi
+          done
+          xcodebuild -version
+          swift --version
 
       - name: Install XcodeGen
         run: brew install xcodegen
