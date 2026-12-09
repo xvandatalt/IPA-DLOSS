@@ -1,0 +1,104 @@
+name: Build IPA-DLOSS
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test-and-build:
+    name: Test & Build Unsigned IPA
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Select available iPhone Simulator
+        id: sim
+        run: |
+          SIM_ID=$(xcrun simctl list devices available iPhone -j | python3 -c "
+          import json, sys
+          data = json.load(sys.stdin)
+          for runtime, devices in sorted(data.get('devices', {}).items(), reverse=True):
+              if 'iOS' in runtime:
+                  for d in devices:
+                      if d.get('isAvailable') and 'iPhone' in d.get('name', ''):
+                          print(d['udid'])
+                          sys.exit(0)
+          sys.exit(1)
+          ")
+          echo "Selected Simulator UDID: $SIM_ID"
+          echo "udid=$SIM_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Run unit tests on iOS Simulator
+        run: |
+          xcodebuild test \
+            -project IPA-DLOSS.xcodeproj \
+            -scheme IPA-DLOSS \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath build-test
+
+      - name: Build unsigned Release iOS app (arm64)
+        run: |
+          xcodebuild build \
+            -project IPA-DLOSS.xcodeproj \
+            -scheme IPA-DLOSS \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build-release \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package IPA & verify bundle integrity
+        run: |
+          APP_PATH="build-release/Build/Products/Release-iphoneos/IPA-DLOSS.app"
+          test -d "$APP_PATH"
+          plutil -lint "$APP_PATH/Info.plist"
+          file "$APP_PATH/IPA-DLOSS" | grep -q "arm64"
+
+          rm -rf dist IPA-DLOSS.ipa IPA-DLOSS.tipa SHA256SUMS.txt
+          mkdir -p dist/Payload
+          cp -R "$APP_PATH" dist/Payload/
+          (cd dist && zip -r -9 ../IPA-DLOSS.ipa Payload)
+          cp IPA-DLOSS.ipa IPA-DLOSS.tipa
+          shasum -a 256 IPA-DLOSS.ipa IPA-DLOSS.tipa > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload IPA build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: IPA-DLOSS-ipa
+          path: |
+            IPA-DLOSS.ipa
+            IPA-DLOSS.tipa
+            SHA256SUMS.txt
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            IPA-DLOSS.ipa
+            IPA-DLOSS.tipa
+            SHA256SUMS.txt

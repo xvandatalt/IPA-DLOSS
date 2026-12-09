@@ -1,0 +1,23 @@
+# Xcode / Swift / macOS
+.DS_Store
+*.xcodeproj/
+*.xcworkspace/
+!*.xcworkspace/contents.xcworkspacedata
+xcuserdata/
+DerivedData/
+build/
+dist/
+*.ipa
+*.tipa
+*.dSYM.zip
+*.dSYM
+.swiftpm/
+Package.resolved
+
+# Local secrets & generated certificates (never commit private keys)
+*.p12
+*.pem
+*.key
+*.mobileprovision
+*.mobileconfig
+SHA256SUMS.txt

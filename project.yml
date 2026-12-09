@@ -1,0 +1,85 @@
+name: IPA-DLOSS
+options:
+  bundleIdPrefix: com.ipadloss
+  deploymentTarget:
+    iOS: "15.0"
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+  defaultConfig: Debug
+
+packages:
+  ZIPFoundation:
+    url: https://github.com/weichsel/ZIPFoundation.git
+    exactVersion: 0.9.19
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_LANGUAGE: en
+    KNOWN_REGIONS: "en vi"
+
+targets:
+  IPA-DLOSS:
+    type: application
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: Sources
+      - path: Resources
+        excludes:
+          - Info.plist
+    dependencies:
+      - package: ZIPFoundation
+      - sdk: Security.framework
+      - sdk: Network.framework
+      - sdk: UserNotifications.framework
+      - sdk: SafariServices.framework
+      - sdk: AVFoundation.framework
+    settings:
+      base:
+        PRODUCT_NAME: IPA-DLOSS
+        PRODUCT_MODULE_NAME: IPA_DLOSS
+        PRODUCT_BUNDLE_IDENTIFIER: com.ipadloss.app
+        INFOPLIST_FILE: Resources/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        SUPPORTS_MACCATALYST: NO
+        CODE_SIGN_STYLE: Automatic
+      configs:
+        Debug:
+          ENABLE_TESTABILITY: YES
+          SWIFT_OPTIMIZATION_LEVEL: -Onone
+        Release:
+          SWIFT_OPTIMIZATION_LEVEL: -O
+
+  IPA-DLOSSTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: Tests/IPA-DLOSSTests
+    dependencies:
+      - target: IPA-DLOSS
+      - package: ZIPFoundation
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ipadloss.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/IPA-DLOSS.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/IPA-DLOSS"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+
+schemes:
+  IPA-DLOSS:
+    build:
+      targets:
+        IPA-DLOSS: all
+        IPA-DLOSSTests: [test]
+    test:
+      config: Debug
+      targets:
+        - IPA-DLOSSTests
+    archive:
+      config: Release

@@ -1,0 +1,92 @@
+/* Tabs */
+"tab.search" = "Tìm kiếm";
+"tab.downloads" = "Tải xuống";
+"tab.accounts" = "Tài khoản";
+"tab.settings" = "Cài đặt";
+
+/* Common */
+"common.cancel" = "Hủy";
+"common.ok" = "OK";
+"common.done" = "Xong";
+"common.delete" = "Xóa";
+"common.copy" = "Sao chép";
+"common.share" = "Chia sẻ";
+"common.install" = "Cài đặt";
+"common.download" = "Tải về";
+"common.loading" = "Đang tải...";
+"common.error" = "Lỗi";
+"common.copied" = "Đã sao chép";
+
+/* Search */
+"search.placeholder" = "Tên app, Bundle ID hoặc link App Store";
+"search.history" = "Tìm kiếm gần đây";
+"search.clear_history" = "Xóa";
+"search.empty" = "Tìm ứng dụng App Store theo tên, Bundle ID hoặc liên kết App Store.";
+"search.no_results" = "Không tìm thấy ứng dụng phù hợp.";
+"search.download_latest" = "Tải bản mới nhất";
+"search.version_history" = "Lịch sử phiên bản";
+"search.specific_version" = "Tải theo Version ID";
+"search.copy_bundle_id" = "Sao chép Bundle ID";
+"search.copy_app_id" = "Sao chép App ID";
+"search.copy_link" = "Sao chép link App Store";
+"search.version_id_prompt" = "Nhập External Version ID để tải phiên bản cụ thể.";
+"search.version_id_placeholder" = "External Version ID (vd: 854123456)";
+
+/* Versions */
+"versions.title" = "Lịch sử phiên bản";
+"versions.empty" = "Không có danh sách Version ID cũ cho ứng dụng này.";
+"versions.hint" = "Chọn một Version ID bên dưới để tải bản tương ứng (xếp từ mới nhất đến cũ nhất).";
+
+/* Downloads */
+"downloads.empty" = "Chưa có file IPA nào cho tài khoản hiện tại.";
+"downloads.search_placeholder" = "Lọc file đã tải";
+"downloads.active_section" = "Đang tải";
+"downloads.completed_section" = "File IPA đã tải";
+"downloads.install_ota" = "Cài trực tiếp (Local OTA)";
+"downloads.share_ipa" = "Chia sẻ / AirDrop IPA";
+"downloads.min_os" = "iOS %@+";
+"downloads.status.preparing" = "Đang chuẩn bị...";
+"downloads.status.downloading" = "Đang tải xuống...";
+"downloads.status.patching" = "Đang chèn SINF & metadata...";
+"downloads.status.completed" = "Tải hoàn tất";
+
+/* Accounts */
+"accounts.empty" = "Chưa đăng nhập Apple ID nào. Nhấn + để thêm tài khoản.";
+"accounts.add" = "Đăng nhập Apple ID";
+"accounts.email" = "Email Apple ID";
+"accounts.password" = "Mật khẩu";
+"accounts.2fa_code" = "Mã 2FA (6 chữ số)";
+"accounts.2fa_hint" = "Nhập mã xác minh 6 chữ số gửi tới thiết bị Apple tin cậy của bạn.";
+"accounts.sign_in" = "Đăng nhập";
+"accounts.active" = "Đang dùng";
+"accounts.delete_title" = "Xóa tài khoản";
+"accounts.delete_message" = "Chọn giữ lại hoặc xóa luôn các file IPA đã tải bằng tài khoản này.";
+"accounts.delete_only" = "Chỉ xóa tài khoản";
+"accounts.delete_with_files" = "Xóa tài khoản & toàn bộ file";
+
+/* Settings */
+"settings.storefront" = "Quốc gia (Storefront)";
+"settings.search_limit" = "Giới hạn kết quả tìm kiếm";
+"settings.device_guid" = "Mã định danh thiết bị (GUID)";
+"settings.regenerate_guid" = "Tạo lại GUID mới";
+"settings.ota_setup" = "Thiết lập Local OTA Server";
+"settings.appearance" = "Giao diện";
+"settings.appearance.system" = "Hệ thống";
+"settings.appearance.light" = "Sáng";
+"settings.appearance.dark" = "Tối";
+"settings.reset_all" = "Đặt lại toàn bộ dữ liệu";
+"settings.reset_confirm" = "Thao tác này sẽ xóa toàn bộ tài khoản, Keychain token, chứng chỉ cục bộ và file IPA đã tải.";
+"settings.about" = "Giới thiệu IPA-DLOSS";
+"settings.version" = "Phiên bản";
+"settings.license" = "Giấy phép";
+
+/* OTA Setup */
+"ota.title" = "Local OTA Server";
+"ota.status.ready" = "Chứng chỉ riêng của máy đã sẵn sàng";
+"ota.status.missing" = "Chưa tạo chứng chỉ cục bộ";
+"ota.generate" = "Tạo chứng chỉ riêng cho thiết bị";
+"ota.regenerate" = "Tạo lại chứng chỉ";
+"ota.delete_cert" = "Xóa chứng chỉ";
+"ota.install_profile" = "Cài hồ sơ Local CA";
+"ota.host_label" = "Tên miền cục bộ";
+"ota.security_note" = "IPA-DLOSS tạo cặp khóa RSA 2048-bit và chứng chỉ CA/TLS duy nhất ngay trong Keychain của thiết bị. Không có khóa riêng nào được đóng gói sẵn hay chia sẻ chung.";

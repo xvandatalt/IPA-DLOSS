@@ -1,0 +1,92 @@
+/* Tabs */
+"tab.search" = "Search";
+"tab.downloads" = "Downloads";
+"tab.accounts" = "Accounts";
+"tab.settings" = "Settings";
+
+/* Common */
+"common.cancel" = "Cancel";
+"common.ok" = "OK";
+"common.done" = "Done";
+"common.delete" = "Delete";
+"common.copy" = "Copy";
+"common.share" = "Share";
+"common.install" = "Install";
+"common.download" = "Download";
+"common.loading" = "Loading...";
+"common.error" = "Error";
+"common.copied" = "Copied to clipboard";
+
+/* Search */
+"search.placeholder" = "Name, Bundle ID, or App Store URL";
+"search.history" = "Recent Searches";
+"search.clear_history" = "Clear";
+"search.empty" = "Search the App Store by app name, Bundle ID, or App Store link.";
+"search.no_results" = "No applications found.";
+"search.download_latest" = "Download Latest";
+"search.version_history" = "Version History";
+"search.specific_version" = "Download by Version ID";
+"search.copy_bundle_id" = "Copy Bundle ID";
+"search.copy_app_id" = "Copy App ID";
+"search.copy_link" = "Copy App Store Link";
+"search.version_id_prompt" = "Enter the External Version ID to download a specific version.";
+"search.version_id_placeholder" = "External Version ID (e.g. 854123456)";
+
+/* Versions */
+"versions.title" = "Version History";
+"versions.empty" = "No historical version IDs returned for this application.";
+"versions.hint" = "Select a Version ID below to download that release (ordered newest to oldest).";
+
+/* Downloads */
+"downloads.empty" = "No downloaded IPAs for the active account.";
+"downloads.search_placeholder" = "Filter downloads";
+"downloads.active_section" = "Active Transfers";
+"downloads.completed_section" = "Downloaded IPAs";
+"downloads.install_ota" = "Install Directly (Local OTA)";
+"downloads.share_ipa" = "Share / AirDrop IPA";
+"downloads.min_os" = "iOS %@+";
+"downloads.status.preparing" = "Preparing...";
+"downloads.status.downloading" = "Downloading...";
+"downloads.status.patching" = "Injecting SINF & metadata...";
+"downloads.status.completed" = "Download completed";
+
+/* Accounts */
+"accounts.empty" = "No Apple ID signed in. Tap + to add an account.";
+"accounts.add" = "Sign In with Apple ID";
+"accounts.email" = "Apple ID Email";
+"accounts.password" = "Password";
+"accounts.2fa_code" = "2FA Code (6 digits)";
+"accounts.2fa_hint" = "Enter the 6-digit verification code sent to your trusted Apple device.";
+"accounts.sign_in" = "Sign In";
+"accounts.active" = "Active";
+"accounts.delete_title" = "Remove Account";
+"accounts.delete_message" = "Choose whether to keep or delete IPAs downloaded with this account.";
+"accounts.delete_only" = "Remove Account Only";
+"accounts.delete_with_files" = "Remove Account & Files";
+
+/* Settings */
+"settings.storefront" = "Storefront";
+"settings.search_limit" = "Search Result Limit";
+"settings.device_guid" = "Device GUID";
+"settings.regenerate_guid" = "Regenerate GUID";
+"settings.ota_setup" = "Local OTA Install Setup";
+"settings.appearance" = "Appearance";
+"settings.appearance.system" = "System";
+"settings.appearance.light" = "Light";
+"settings.appearance.dark" = "Dark";
+"settings.reset_all" = "Reset All Data";
+"settings.reset_confirm" = "This removes all accounts, Keychain tokens, generated certificates, and downloaded IPAs.";
+"settings.about" = "About IPA-DLOSS";
+"settings.version" = "Version";
+"settings.license" = "License";
+
+/* OTA Setup */
+"ota.title" = "Local OTA Server";
+"ota.status.ready" = "Per-Device Certificate Ready";
+"ota.status.missing" = "No Certificate Generated";
+"ota.generate" = "Generate Per-Device Certificate";
+"ota.regenerate" = "Regenerate Certificate";
+"ota.delete_cert" = "Delete Certificate";
+"ota.install_profile" = "Install Local CA Profile";
+"ota.host_label" = "Local Hostname";
+"ota.security_note" = "IPA-DLOSS generates a unique 2048-bit RSA CA and TLS certificate solely inside your device's Keychain. No private key is ever shared or bundled with the app.";
