@@ -22,6 +22,18 @@
 + (nullable id)bagForProfile:(NSString *)profile profileVersion:(NSString *)version;
 @end
 
+@protocol IPADLOSS_ACAccountStore <NSObject>
+@optional
++ (nullable id)ams_sharedAccountStore;
+- (nullable id)ams_activeiTunesAccount;
+- (nullable id)ams_localiTunesAccount;
+@end
+
+@protocol IPADLOSS_ACAccount <NSObject>
+@optional
+- (nullable NSNumber *)ams_DSID;
+@end
+
 @protocol IPADLOSS_AMSKeybag <NSObject>
 @optional
 + (nullable id)sharedInstance;
@@ -37,6 +49,14 @@
 @property (nonatomic, readonly) uint64_t routingInfo;
 @end
 
+@protocol IPADLOSS_AKDevice <NSObject>
+@optional
++ (nullable id)currentDevice;
+@property (nonatomic, copy, nullable) NSString *serverFriendlyDescription;
+@property (nonatomic, copy, nullable) NSString *uniqueDeviceIdentifier;
+@property (nonatomic, readonly, nullable) NSString *serialNumber;
+@end
+
 @protocol IPADLOSS_AKAnisetteController <NSObject>
 @optional
 - (nullable id)fetchAnisetteDataAndProvisionIfNecessary:(BOOL)provision error:(NSError * _Nullable * _Nullable)error;
@@ -49,6 +69,7 @@ static BOOL gAuthKitLoaded = NO;
 static void ensureFrameworksLoaded(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
+        dlopen("/System/Library/Frameworks/Accounts.framework/Accounts", RTLD_NOW);
         void *ams = dlopen("/System/Library/PrivateFrameworks/AppleMediaServices.framework/AppleMediaServices", RTLD_NOW);
         gAMSLoaded = (ams != NULL || NSClassFromString(@"AMSAnisette") != Nil);
 
@@ -87,6 +108,111 @@ static id _Nullable createDefaultAMSBag(void) {
     return nil;
 }
 
+static id _Nullable resolveAMSiTunesAccount(void) {
+    @try {
+        Class storeCls = NSClassFromString(@"ACAccountStore");
+        if (!storeCls) return nil;
+        id<IPADLOSS_ACAccountStore> store = nil;
+        if ([storeCls respondsToSelector:@selector(ams_sharedAccountStore)]) {
+            store = [(id<IPADLOSS_ACAccountStore>)storeCls ams_sharedAccountStore];
+        } else {
+            store = [[storeCls alloc] init];
+        }
+        if (!store) return nil;
+
+        if ([store respondsToSelector:@selector(ams_activeiTunesAccount)]) {
+            id active = [store ams_activeiTunesAccount];
+            if (active) return active;
+        }
+        if ([store respondsToSelector:@selector(ams_localiTunesAccount)]) {
+            id local = [store ams_localiTunesAccount];
+            if (local) return local;
+        }
+    } @catch (NSException *ex) {
+        (void)ex;
+    }
+    return nil;
+}
+
+static void appendDeviceMetadataHeaders(NSMutableDictionary<NSString *, NSString *> *dict) {
+    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
+    fmt.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    fmt.timeZone = [NSTimeZone timeZoneWithAbbreviation:@"UTC"];
+    fmt.dateFormat = @"yyyy-MM-dd'T'HH:mm:ss'Z'";
+    if (!dict[@"X-Apple-I-Client-Time"]) {
+        dict[@"X-Apple-I-Client-Time"] = [fmt stringFromDate:[NSDate date]];
+    }
+    if (!dict[@"X-Apple-I-TimeZone"]) {
+        dict[@"X-Apple-I-TimeZone"] = [[NSTimeZone localTimeZone] abbreviation] ?: @"UTC";
+    }
+    if (!dict[@"X-Apple-Locale"]) {
+        dict[@"X-Apple-Locale"] = @"en_US";
+    }
+
+    @try {
+        Class akDevCls = NSClassFromString(@"AKDevice");
+        if (akDevCls && [akDevCls respondsToSelector:@selector(currentDevice)]) {
+            id<IPADLOSS_AKDevice> dev = [(id<IPADLOSS_AKDevice>)akDevCls currentDevice];
+            if (dev) {
+                if (!dict[@"X-MMe-Client-Info"] && [dev respondsToSelector:@selector(serverFriendlyDescription)]) {
+                    NSString *desc = dev.serverFriendlyDescription;
+                    if (desc.length > 0) dict[@"X-MMe-Client-Info"] = desc;
+                }
+                if (!dict[@"X-Mme-Device-Id"] && [dev respondsToSelector:@selector(uniqueDeviceIdentifier)]) {
+                    NSString *udid = dev.uniqueDeviceIdentifier;
+                    if (udid.length > 0) dict[@"X-Mme-Device-Id"] = udid;
+                }
+                if (!dict[@"X-Apple-I-SRL-NO"] && [dev respondsToSelector:@selector(serialNumber)]) {
+                    NSString *sn = dev.serialNumber;
+                    dict[@"X-Apple-I-SRL-NO"] = (sn.length > 0) ? sn : @"0";
+                }
+            }
+        }
+    } @catch (NSException *ex) {
+        (void)ex;
+    }
+}
+
+static NSDictionary<NSString *, NSString *> *fetchAMSHeaders(NSURLRequest *request, id _Nullable account, long long type, NSError **outError) {
+    NSMutableDictionary<NSString *, NSString *> *collected = [NSMutableDictionary dictionary];
+    Class anisetteCls = NSClassFromString(@"AMSAnisette");
+    if (!anisetteCls) return collected;
+
+    id bag = createDefaultAMSBag();
+
+    if ([anisetteCls respondsToSelector:@selector(_headersForRequest:account:type:)]) {
+        NSError *err = nil;
+        id promise = [(id<IPADLOSS_AMSAnisette>)anisetteCls _headersForRequest:request account:account type:type];
+        id result = resolvePromise(promise, &err);
+        if ([result isKindOfClass:[NSDictionary class]]) {
+            [(NSDictionary *)result enumerateKeysAndObjectsUsingBlock:^(id key, id obj, BOOL *stop) {
+                if ([key isKindOfClass:[NSString class]] && [obj isKindOfClass:[NSString class]]) {
+                    collected[(NSString *)key] = (NSString *)obj;
+                }
+            }];
+        } else if (err && outError) {
+            *outError = err;
+        }
+    }
+
+    if (collected.count == 0 && [anisetteCls respondsToSelector:@selector(headersForRequest:account:type:bag:)]) {
+        NSError *err = nil;
+        id promise = [(id<IPADLOSS_AMSAnisette>)anisetteCls headersForRequest:request account:account type:type bag:bag];
+        id result = resolvePromise(promise, &err);
+        if ([result isKindOfClass:[NSDictionary class]]) {
+            [(NSDictionary *)result enumerateKeysAndObjectsUsingBlock:^(id key, id obj, BOOL *stop) {
+                if ([key isKindOfClass:[NSString class]] && [obj isKindOfClass:[NSString class]]) {
+                    collected[(NSString *)key] = (NSString *)obj;
+                }
+            }];
+        } else if (err && outError) {
+            *outError = err;
+        }
+    }
+
+    return collected;
+}
+
 @implementation IPADLOSSNativeAttestation
 
 + (BOOL)isAppleMediaServicesLoaded {
@@ -105,58 +231,17 @@ static id _Nullable createDefaultAMSBag(void) {
     NSMutableDictionary<NSString *, NSString *> *collected = [NSMutableDictionary dictionary];
     NSError *lastError = nil;
 
-    // 1. Primary: AMSAnisette Type-2 (AppleMediaServices Store AMD: X-Apple-AMD / X-Apple-AMD-M)
+    // 1. Primary: AMSAnisette Type-2 with active/local iTunes ACAccount (Store AMD: X-Apple-AMD / X-Apple-AMD-M)
     @try {
-        Class anisetteCls = NSClassFromString(@"AMSAnisette");
-        if (anisetteCls) {
-            id bag = createDefaultAMSBag();
-
-            // Try direct internal `_headersForRequest:account:type:` first to bypass bag domain gating
-            if ([anisetteCls respondsToSelector:@selector(_headersForRequest:account:type:)]) {
-                NSError *err = nil;
-                id promise = [(id<IPADLOSS_AMSAnisette>)anisetteCls _headersForRequest:request account:nil type:2];
-                id result = resolvePromise(promise, &err);
-                if ([result isKindOfClass:[NSDictionary class]]) {
-                    [(NSDictionary *)result enumerateKeysAndObjectsUsingBlock:^(id key, id obj, BOOL *stop) {
-                        if ([key isKindOfClass:[NSString class]] && [obj isKindOfClass:[NSString class]]) {
-                            collected[(NSString *)key] = (NSString *)obj;
-                        }
-                    }];
-                } else if (err) {
-                    lastError = err;
-                }
-            }
-
-            // Fallback to public `headersForRequest:account:type:bag:` for Type 2
-            if (collected.count == 0 && [anisetteCls respondsToSelector:@selector(headersForRequest:account:type:bag:)]) {
-                NSError *err = nil;
-                id promise = [(id<IPADLOSS_AMSAnisette>)anisetteCls headersForRequest:request account:nil type:2 bag:bag];
-                id result = resolvePromise(promise, &err);
-                if ([result isKindOfClass:[NSDictionary class]]) {
-                    [(NSDictionary *)result enumerateKeysAndObjectsUsingBlock:^(id key, id obj, BOOL *stop) {
-                        if ([key isKindOfClass:[NSString class]] && [obj isKindOfClass:[NSString class]]) {
-                            collected[(NSString *)key] = (NSString *)obj;
-                        }
-                    }];
-                } else if (err) {
-                    lastError = err;
-                }
-            }
-
-            // Also attempt Type-1 (General Anisette) if Type-2 returned empty
-            if (collected.count == 0 && [anisetteCls respondsToSelector:@selector(_headersForRequest:account:type:)]) {
-                NSError *err = nil;
-                id promise = [(id<IPADLOSS_AMSAnisette>)anisetteCls _headersForRequest:request account:nil type:1];
-                id result = resolvePromise(promise, &err);
-                if ([result isKindOfClass:[NSDictionary class]]) {
-                    [(NSDictionary *)result enumerateKeysAndObjectsUsingBlock:^(id key, id obj, BOOL *stop) {
-                        if ([key isKindOfClass:[NSString class]] && [obj isKindOfClass:[NSString class]]) {
-                            collected[(NSString *)key] = (NSString *)obj;
-                        }
-                    }];
-                } else if (err) {
-                    lastError = err;
-                }
+        id account = resolveAMSiTunesAccount();
+        NSDictionary<NSString *, NSString *> *ams2 = fetchAMSHeaders(request, account, 2, &lastError);
+        if (ams2.count > 0) {
+            [collected addEntriesFromDictionary:ams2];
+        } else if (account != nil) {
+            // Also retry Type-1 with resolved account
+            NSDictionary<NSString *, NSString *> *ams1 = fetchAMSHeaders(request, account, 1, &lastError);
+            if (ams1.count > 0) {
+                [collected addEntriesFromDictionary:ams1];
             }
         }
     } @catch (NSException *exception) {
@@ -165,7 +250,7 @@ static id _Nullable createDefaultAMSBag(void) {
                                     userInfo:@{NSLocalizedDescriptionKey: exception.reason ?: @"AMSAnisette threw an exception"}];
     }
 
-    // 2. Fallback: AuthKit AKAnisetteProvisioningController (machine anisette)
+    // 2. Fallback: AuthKit AKAnisetteProvisioningController mapped strictly as Store AMD headers (matching ipatool)
     if (collected.count == 0) {
         @try {
             Class akCls = NSClassFromString(@"AKAnisetteProvisioningController");
@@ -184,11 +269,9 @@ static id _Nullable createDefaultAMSBag(void) {
                     uint64_t rinfo = [data respondsToSelector:@selector(routingInfo)] ? data.routingInfo : 0;
                     if (otp.length > 0) {
                         collected[@"X-Apple-AMD"] = otp;
-                        collected[@"X-Apple-I-MD"] = otp;
                     }
                     if (mid.length > 0) {
                         collected[@"X-Apple-AMD-M"] = mid;
-                        collected[@"X-Apple-I-MD-M"] = mid;
                     }
                     if (rinfo > 0) {
                         collected[@"X-Apple-I-MD-RINFO"] = [NSString stringWithFormat:@"%llu", rinfo];
@@ -204,15 +287,19 @@ static id _Nullable createDefaultAMSBag(void) {
         }
     }
 
-    // Map X-Apple-I-MD -> X-Apple-AMD if only I-MD headers were populated
+    // Normalize X-Apple-I-MD -> X-Apple-AMD (never send both duplicates simultaneously)
     if (collected[@"X-Apple-I-MD"] && !collected[@"X-Apple-AMD"]) {
         collected[@"X-Apple-AMD"] = collected[@"X-Apple-I-MD"];
+        [collected removeObjectForKey:@"X-Apple-I-MD"];
     }
     if (collected[@"X-Apple-I-MD-M"] && !collected[@"X-Apple-AMD-M"]) {
         collected[@"X-Apple-AMD-M"] = collected[@"X-Apple-I-MD-M"];
+        [collected removeObjectForKey:@"X-Apple-I-MD-M"];
     }
 
-    if (collected.count == 0 && error && lastError) {
+    if (collected.count > 0) {
+        appendDeviceMetadataHeaders(collected);
+    } else if (error && lastError) {
         *error = lastError;
     }
 
@@ -228,10 +315,11 @@ static id _Nullable createDefaultAMSBag(void) {
             return NO;
         }
         id bag = createDefaultAMSBag();
+        id account = resolveAMSiTunesAccount();
 
         if ([anisetteCls respondsToSelector:@selector(handleResponse:type:bag:account:)]) {
             NSError *err = nil;
-            id promise = [(id<IPADLOSS_AMSAnisette>)anisetteCls handleResponse:response type:2 bag:bag account:nil];
+            id promise = [(id<IPADLOSS_AMSAnisette>)anisetteCls handleResponse:response type:2 bag:bag account:account];
             id result = resolvePromise(promise, &err);
             if (err && error) {
                 *error = err;
@@ -243,7 +331,7 @@ static id _Nullable createDefaultAMSBag(void) {
         }
 
         if ([anisetteCls respondsToSelector:@selector(handleResponse:account:type:bag:)]) {
-            return [(id<IPADLOSS_AMSAnisette>)anisetteCls handleResponse:response account:nil type:2 bag:bag];
+            return [(id<IPADLOSS_AMSAnisette>)anisetteCls handleResponse:response account:account type:2 bag:bag];
         }
     } @catch (NSException *exception) {
         if (error) {
@@ -268,7 +356,15 @@ static id _Nullable createDefaultAMSBag(void) {
             return nil;
         }
 
-        NSNumber *accountID = @(dsid);
+        uint64_t effectiveDSID = dsid;
+        if (effectiveDSID == 0) {
+            id<IPADLOSS_ACAccount> acct = resolveAMSiTunesAccount();
+            if (acct && [acct respondsToSelector:@selector(ams_DSID)]) {
+                effectiveDSID = [[acct ams_DSID] unsignedLongLongValue];
+            }
+        }
+
+        NSNumber *accountID = @(effectiveDSID);
         if ([keybag respondsToSelector:@selector(keybagSyncDataWithAccountID:transactionType:error:)]) {
             return [keybag keybagSyncDataWithAccountID:accountID transactionType:1 error:error];
         }
@@ -293,49 +389,33 @@ static id _Nullable createDefaultAMSBag(void) {
     NSMutableArray<NSString *> *lines = [NSMutableArray array];
     [lines addObject:[NSString stringWithFormat:@"AMS: %@ | AuthKit: %@", gAMSLoaded ? @"YES" : @"NO", gAuthKitLoaded ? @"YES" : @"NO"]];
 
+    id<IPADLOSS_ACAccount> acct = resolveAMSiTunesAccount();
+    uint64_t acctDSID = (acct && [acct respondsToSelector:@selector(ams_DSID)]) ? [[acct ams_DSID] unsignedLongLongValue] : 0;
+    [lines addObject:[NSString stringWithFormat:@"iTunes ACAccount: %@ (DSID %@)", acct ? @"FOUND" : @"NONE", acctDSID > 0 ? @"present" : @"0"]];
+
     NSURL *probeURL = [NSURL URLWithString:@"https://auth.itunes.apple.com/auth/v1/native/fast/"];
     NSURLRequest *req = [NSURLRequest requestWithURL:probeURL];
 
-    // 1. Check AMSAnisette Type-2 directly
-    @try {
-        Class anisetteCls = NSClassFromString(@"AMSAnisette");
-        if (anisetteCls && [anisetteCls respondsToSelector:@selector(_headersForRequest:account:type:)]) {
-            NSError *err2 = nil;
-            id p2 = [(id<IPADLOSS_AMSAnisette>)anisetteCls _headersForRequest:req account:nil type:2];
-            id r2 = resolvePromise(p2, &err2);
-            if ([r2 isKindOfClass:[NSDictionary class]] && [(NSDictionary *)r2 count] > 0) {
-                NSArray *keys = [[(NSDictionary *)r2 allKeys] sortedArrayUsingSelector:@selector(compare:)];
-                [lines addObject:[NSString stringWithFormat:@"AMS Type-2 OK: %@", [keys componentsJoinedByString:@", "]]];
-            } else {
-                [lines addObject:[NSString stringWithFormat:@"AMS Type-2: %@", err2.localizedDescription ?: @"empty"]];
-            }
-        }
-    } @catch (NSException *ex) {
-        [lines addObject:[NSString stringWithFormat:@"AMS Type-2 ex: %@", ex.reason]];
+    NSError *err2 = nil;
+    NSDictionary<NSString *, NSString *> *ams2 = fetchAMSHeaders(req, acct, 2, &err2);
+    if (ams2.count > 0) {
+        NSArray *keys = [[ams2 allKeys] sortedArrayUsingSelector:@selector(compare:)];
+        [lines addObject:[NSString stringWithFormat:@"AMS Type-2 OK: %@", [keys componentsJoinedByString:@", "]]];
+    } else {
+        [lines addObject:[NSString stringWithFormat:@"AMS Type-2: %@", err2.localizedDescription ?: @"empty"]];
     }
 
-    // 2. Check AuthKit AKAnisette directly
-    @try {
-        Class akCls = NSClassFromString(@"AKAnisetteProvisioningController");
-        if (akCls) {
-            id<IPADLOSS_AKAnisetteController> ctrl = [[akCls alloc] init];
-            NSError *akErr = nil;
-            id<IPADLOSS_AKAnisetteData> akData = [ctrl respondsToSelector:@selector(fetchAnisetteDataAndProvisionIfNecessary:error:)]
-                ? [ctrl fetchAnisetteDataAndProvisionIfNecessary:YES error:&akErr]
-                : nil;
-            if (akData && [akData respondsToSelector:@selector(machineID)] && akData.machineID.length > 0) {
-                [lines addObject:@"AuthKit Anisette OK (MID + OTP)"];
-            } else {
-                [lines addObject:[NSString stringWithFormat:@"AuthKit: %@", akErr.localizedDescription ?: @"empty"]];
-            }
-        }
-    } @catch (NSException *ex) {
-        [lines addObject:[NSString stringWithFormat:@"AuthKit ex: %@", ex.reason]];
+    NSError *fullErr = nil;
+    NSDictionary<NSString *, NSString *> *full = [self attestationHeadersForRequest:req error:&fullErr];
+    if (full.count > 0) {
+        NSArray *keys = [[full allKeys] sortedArrayUsingSelector:@selector(compare:)];
+        [lines addObject:[NSString stringWithFormat:@"Active Headers (%lu): %@", (unsigned long)keys.count, [keys componentsJoinedByString:@", "]]];
+    } else {
+        [lines addObject:[NSString stringWithFormat:@"Active Headers: %@", fullErr.localizedDescription ?: @"empty"]];
     }
 
-    // 3. Check AMSKeybag kbsync (using machine DSID -2 / 0xFFFFFFFFFFFFFFFE)
     NSError *kbErr = nil;
-    NSData *kb = [self keybagSyncDataForDSID:0xFFFFFFFFFFFFFFFEULL error:&kbErr];
+    NSData *kb = [self keybagSyncDataForDSID:acctDSID error:&kbErr];
     if (kb.length > 0) {
         [lines addObject:[NSString stringWithFormat:@"AMSKeybag OK (%lu B)", (unsigned long)kb.length]];
     } else {

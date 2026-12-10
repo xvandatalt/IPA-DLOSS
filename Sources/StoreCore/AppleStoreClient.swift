@@ -344,7 +344,11 @@ public actor AppleStoreClient {
                         "Apple rejected sign-in (HTTP \(response.statusCode)) because Device Attestation headers were missing. Install the TrollStore `.tipa` build for native attestation. (\(reason))"
                     )
                 }
-                throw StoreError.networkFailure("Apple authentication returned HTTP \(response.statusCode) after retries.")
+                let keysSummary = amdHeaders.keys.sorted().joined(separator: ",")
+                let hostPath = "\(authState.endpoint.host ?? "")\(authState.endpoint.path)"
+                throw StoreError.networkFailure(
+                    "Apple authentication returned HTTP \(response.statusCode) at \(hostPath) (AMD headers: [\(keysSummary)])."
+                )
             }
 
             guard response.statusCode == 200 else {
