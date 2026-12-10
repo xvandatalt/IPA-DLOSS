@@ -617,15 +617,18 @@ public actor AppleStoreClient {
 
     private func handleNativeAMDAction(response: HTTPURLResponse) async -> Bool {
         await Task.detached(priority: .userInitiated) {
-            var err: NSError?
-            return IPADLOSSNativeAttestation.handleAMDResponse(response, error: &err)
+            do {
+                try IPADLOSSNativeAttestation.handleAMDResponse(response)
+                return true
+            } catch {
+                return false
+            }
         }.value
     }
 
     private func fetchKeybagSyncData(dsid: UInt64) async -> Data? {
         await Task.detached(priority: .userInitiated) {
-            var err: NSError?
-            return IPADLOSSNativeAttestation.keybagSyncData(forDSID: dsid, error: &err)
+            try? IPADLOSSNativeAttestation.keybagSyncData(forDSID: dsid)
         }.value
     }
 
