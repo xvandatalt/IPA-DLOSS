@@ -291,26 +291,55 @@ static id _Nullable createDefaultAMSBag(void) {
 + (NSString *)diagnosticSummary {
     ensureFrameworksLoaded();
     NSMutableArray<NSString *> *lines = [NSMutableArray array];
-    [lines addObject:[NSString stringWithFormat:@"AppleMediaServices loaded: %@", gAMSLoaded ? @"YES" : @"NO"]];
-    [lines addObject:[NSString stringWithFormat:@"AuthKit loaded: %@", gAuthKitLoaded ? @"YES" : @"NO"]];
+    [lines addObject:[NSString stringWithFormat:@"AMS: %@ | AuthKit: %@", gAMSLoaded ? @"YES" : @"NO", gAuthKitLoaded ? @"YES" : @"NO"]];
 
     NSURL *probeURL = [NSURL URLWithString:@"https://auth.itunes.apple.com/auth/v1/native/fast/"];
     NSURLRequest *req = [NSURLRequest requestWithURL:probeURL];
-    NSError *hdrErr = nil;
-    NSDictionary<NSString *, NSString *> *headers = [self attestationHeadersForRequest:req error:&hdrErr];
-    if (headers.count > 0) {
-        NSArray<NSString *> *keys = [[headers allKeys] sortedArrayUsingSelector:@selector(compare:)];
-        [lines addObject:[NSString stringWithFormat:@"Attestation headers OK (%lu): %@", (unsigned long)keys.count, [keys componentsJoinedByString:@", "]]];
-    } else {
-        [lines addObject:[NSString stringWithFormat:@"Attestation headers FAILED: %@", hdrErr.localizedDescription ?: @"Empty result (TrollStore entitlements required)"]];
+
+    // 1. Check AMSAnisette Type-2 directly
+    @try {
+        Class anisetteCls = NSClassFromString(@"AMSAnisette");
+        if (anisetteCls && [anisetteCls respondsToSelector:@selector(_headersForRequest:account:type:)]) {
+            NSError *err2 = nil;
+            id p2 = [(id<IPADLOSS_AMSAnisette>)anisetteCls _headersForRequest:req account:nil type:2];
+            id r2 = resolvePromise(p2, &err2);
+            if ([r2 isKindOfClass:[NSDictionary class]] && [(NSDictionary *)r2 count] > 0) {
+                NSArray *keys = [[(NSDictionary *)r2 allKeys] sortedArrayUsingSelector:@selector(compare:)];
+                [lines addObject:[NSString stringWithFormat:@"AMS Type-2 OK: %@", [keys componentsJoinedByString:@", "]]];
+            } else {
+                [lines addObject:[NSString stringWithFormat:@"AMS Type-2: %@", err2.localizedDescription ?: @"empty"]];
+            }
+        }
+    } @catch (NSException *ex) {
+        [lines addObject:[NSString stringWithFormat:@"AMS Type-2 ex: %@", ex.reason]];
     }
 
+    // 2. Check AuthKit AKAnisette directly
+    @try {
+        Class akCls = NSClassFromString(@"AKAnisetteProvisioningController");
+        if (akCls) {
+            id<IPADLOSS_AKAnisetteController> ctrl = [[akCls alloc] init];
+            NSError *akErr = nil;
+            id<IPADLOSS_AKAnisetteData> akData = [ctrl respondsToSelector:@selector(fetchAnisetteDataAndProvisionIfNecessary:error:)]
+                ? [ctrl fetchAnisetteDataAndProvisionIfNecessary:YES error:&akErr]
+                : nil;
+            if (akData && [akData respondsToSelector:@selector(machineID)] && akData.machineID.length > 0) {
+                [lines addObject:@"AuthKit Anisette OK (MID + OTP)"];
+            } else {
+                [lines addObject:[NSString stringWithFormat:@"AuthKit: %@", akErr.localizedDescription ?: @"empty"]];
+            }
+        }
+    } @catch (NSException *ex) {
+        [lines addObject:[NSString stringWithFormat:@"AuthKit ex: %@", ex.reason]];
+    }
+
+    // 3. Check AMSKeybag kbsync (using machine DSID -2 / 0xFFFFFFFFFFFFFFFE)
     NSError *kbErr = nil;
-    NSData *kb = [self keybagSyncDataForDSID:0 error:&kbErr];
+    NSData *kb = [self keybagSyncDataForDSID:0xFFFFFFFFFFFFFFFEULL error:&kbErr];
     if (kb.length > 0) {
-        [lines addObject:[NSString stringWithFormat:@"AMSKeybag kbsync OK (%lu bytes)", (unsigned long)kb.length]];
+        [lines addObject:[NSString stringWithFormat:@"AMSKeybag OK (%lu B)", (unsigned long)kb.length]];
     } else {
-        [lines addObject:[NSString stringWithFormat:@"AMSKeybag kbsync: %@", kbErr.localizedDescription ?: @"Unavailable (will retry with DSID)"]];
+        [lines addObject:[NSString stringWithFormat:@"AMSKeybag: %@", kbErr.localizedDescription ?: @"unavailable"]];
     }
 
     return [lines componentsJoinedByString:@"\n"];

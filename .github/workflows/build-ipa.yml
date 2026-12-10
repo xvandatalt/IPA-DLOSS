@@ -97,8 +97,9 @@ jobs:
           curl -fsSL "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_${LDID_ARCH}" -o /tmp/ldid
           chmod +x /tmp/ldid
           /tmp/ldid -SResources/TrollStore.entitlements dist-trollstore/Payload/IPA-DLOSS.app/IPA-DLOSS
-          /tmp/ldid -e dist-trollstore/Payload/IPA-DLOSS.app/IPA-DLOSS | grep -q "com.apple.adid"
-          /tmp/ldid -e dist-trollstore/Payload/IPA-DLOSS.app/IPA-DLOSS | grep -q "com.apple.private.security.no-sandbox"
+          /tmp/ldid -e dist-trollstore/Payload/IPA-DLOSS.app/IPA-DLOSS | grep -q "adi-client"
+          /tmp/ldid -e dist-trollstore/Payload/IPA-DLOSS.app/IPA-DLOSS | grep -q "fairplay-client"
+          /tmp/ldid -e dist-trollstore/Payload/IPA-DLOSS.app/IPA-DLOSS | grep -q "com.apple.authkit.client.private"
           (cd dist-trollstore && zip -r -9 ../IPA-DLOSS-TrollStore.tipa Payload)
 
           shasum -a 256 IPA-DLOSS.ipa IPA-DLOSS-TrollStore.tipa > SHA256SUMS.txt

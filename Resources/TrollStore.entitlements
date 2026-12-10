@@ -6,13 +6,25 @@
 	<true/>
 	<key>com.apple.private.security.no-sandbox</key>
 	<true/>
-	<key>com.apple.AuthKit.client.private</key>
+	<key>adi-client</key>
 	<true/>
-	<key>com.apple.AuthKit.client.internal</key>
+	<key>fairplay-client</key>
+	<true/>
+	<key>com.apple.private.adid</key>
+	<true/>
+	<key>com.apple.authkit.client.private</key>
+	<true/>
+	<key>com.apple.authkit.client.internal</key>
+	<true/>
+	<key>com.apple.accounts.appleaccount.fullaccess</key>
+	<true/>
+	<key>com.apple.accounts.idms.fullaccess</key>
+	<true/>
+	<key>com.apple.private.accounts.allaccounts</key>
 	<true/>
 	<key>com.apple.private.applemediaservices</key>
 	<true/>
-	<key>com.apple.private.accounts.allaccounts</key>
+	<key>com.apple.private.appstored</key>
 	<true/>
 	<key>com.apple.itunesstored.private</key>
 	<true/>
@@ -21,9 +33,13 @@
 		<string>com.apple.adid</string>
 		<string>com.apple.ak.anisette.xpc</string>
 		<string>com.apple.ak.auth.xpc</string>
+		<string>com.apple.xpc.amsaccountsd</string>
 		<string>com.apple.amsaccountsd.account</string>
+		<string>com.apple.appstored.xpc</string>
 		<string>com.apple.fairplayd.versioned</string>
+		<string>com.apple.fairplayd.xpc</string>
 		<string>com.apple.fairplayd</string>
+		<string>com.apple.mobile.keybagd.xpc</string>
 		<string>com.apple.itunesstored.xpc</string>
 	</array>
 </dict>
