@@ -3,6 +3,8 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject private var appState: AppState
     @State private var showingResetConfirm: Bool = false
+    @State private var attestationDiagnostics: String?
+    @State private var isCheckingAttestation: Bool = false
 
     private var appVersionString: String {
         let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
@@ -44,6 +46,19 @@ struct SettingsView: View {
                     NavigationLink(destination: OTAInstallSetupView()) {
                         Label(L10n.tr("settings.ota_setup"), systemImage: "server.rack")
                     }
+
+                    Button {
+                        runAttestationDiagnostics()
+                    } label: {
+                        HStack {
+                            Label("Device Attestation (TrollStore)", systemImage: "checkmark.shield")
+                            Spacer()
+                            if isCheckingAttestation {
+                                ProgressView()
+                            }
+                        }
+                    }
+                    .disabled(isCheckingAttestation)
                 }
 
                 Section(L10n.tr("settings.device_guid")) {
@@ -111,7 +126,31 @@ struct SettingsView: View {
             } message: {
                 Text(L10n.tr("settings.reset_confirm"))
             }
+            .alert(
+                "Device Attestation (TrollStore)",
+                isPresented: Binding(
+                    get: { attestationDiagnostics != nil },
+                    set: { if !$0 { attestationDiagnostics = nil } }
+                )
+            ) {
+                Button(L10n.tr("common.ok"), role: .cancel) {
+                    attestationDiagnostics = nil
+                }
+            } message: {
+                Text(attestationDiagnostics ?? "")
+            }
         }
         .navigationViewStyle(.stack)
+    }
+
+    private func runAttestationDiagnostics() {
+        isCheckingAttestation = true
+        Task {
+            let summary = await Task.detached(priority: .userInitiated) {
+                IPADLOSSNativeAttestation.diagnosticSummary()
+            }.value
+            attestationDiagnostics = summary
+            isCheckingAttestation = false
+        }
     }
 }

@@ -14,10 +14,12 @@ private final class ManualRedirectDelegate: NSObject, URLSessionTaskDelegate {
     }
 }
 
-/// Pure iOS `URLSession` Apple Store client with SAP v200 `X-Apple-ActionSignature` signing.
-/// Avoids `swift-nio` / `async-http-client` for 100% native stability on iOS 15.0 through iOS 26+.
+/// Pure iOS `URLSession` Apple Store client combining:
+/// 1. SAP v200 `X-Apple-ActionSignature` signing (`SAPCore`), and
+/// 2. Native on-device AppleMediaServices / AuthKit attestation (`X-Apple-AMD` / `X-Apple-AMD-M` / `kbsync`)
+///    when installed with TrollStore entitlements.
 public actor AppleStoreClient {
-    public static let defaultUserAgent = "Configurator/2.17 (Macintosh; OS X 15.2; 24C5089c) AppleWebKit/0620.1.16.11.6"
+    public static let defaultUserAgent = "Configurator/2.21 (Macintosh; OS X 27.0.1; 26A434) AppleWebKit/0625.2.5.11.6"
 
     private struct PendingAuthSession {
         let email: String
@@ -155,17 +157,12 @@ public actor AppleStoreClient {
         return dict
     }
 
-    private func resolveAuthEndpoint(from bag: [String: Any], guid: String) throws -> URL {
-        let rawURLString = (bag["urlBag"] as? [String: Any])?["authenticateAccount"] as? String
-            ?? bag["authenticateAccount"] as? String
-            ?? "https://buy.itunes.apple.com/WebObjects/MZFinance.woa/wa/authenticate"
-
+    private func normalizeAuthEndpoint(_ rawURLString: String, guid: String) throws -> URL {
         guard var comps = URLComponents(string: rawURLString),
               let host = comps.host?.lowercased() else {
             throw StoreError.invalidURL
         }
 
-        // Apple requires trailing slash on legacy buy.itunes.apple.com authenticate path
         if host == "buy.itunes.apple.com" || host.hasSuffix("-buy.itunes.apple.com") {
             if comps.path == "/WebObjects/MZFinance.woa/wa/authenticate" {
                 comps.path = "/WebObjects/MZFinance.woa/wa/authenticate/"
@@ -185,7 +182,14 @@ public actor AppleStoreClient {
         return url
     }
 
-    // MARK: - SAP v200 Signed Authentication
+    private func resolveAuthEndpoint(from bag: [String: Any], guid: String) throws -> URL {
+        let rawURLString = (bag["urlBag"] as? [String: Any])?["authenticateAccount"] as? String
+            ?? bag["authenticateAccount"] as? String
+            ?? "https://auth.itunes.apple.com/auth/v1/native/fast/"
+        return try normalizeAuthEndpoint(rawURLString, guid: guid)
+    }
+
+    // MARK: - SAP v200 + Native AMSAnisette Attested Authentication
 
     public func authenticate(
         email: String,
@@ -235,13 +239,16 @@ public actor AppleStoreClient {
         )
         defer { authSession.finishTasksAndInvalidate() }
 
-        var retried = false
+        var attemptNumber = normalizedCode.isEmpty ? 1 : 2
         var redirects = 0
+        var amdActionRetries = 0
+        var transientRetries = 0
+        var lastAttestationError: String?
 
-        for _ in 0..<6 {
+        for _ in 0..<10 {
             let params: [String: String] = [
                 "appleId": normalizedEmail,
-                "attempt": normalizedCode.isEmpty ? "4" : "2",
+                "attempt": String(attemptNumber),
                 "guid": guid,
                 "password": "\(password)\(normalizedCode)",
                 "rmp": "0",
@@ -257,9 +264,17 @@ public actor AppleStoreClient {
             request.setValue("application/x-apple-plist", forHTTPHeaderField: "Content-Type")
             request.setValue(signature.base64EncodedString(), forHTTPHeaderField: "X-Apple-ActionSignature")
 
+            // Attach native iOS AppleMediaServices / AuthKit device attestation headers (X-Apple-AMD / X-Apple-AMD-M)
+            let (amdHeaders, amdErr) = await fetchNativeAttestationHeaders(for: request)
+            if let amdErr {
+                lastAttestationError = amdErr
+            }
+            for (headerKey, headerVal) in amdHeaders {
+                request.setValue(headerVal, forHTTPHeaderField: headerKey)
+            }
+
             if let cookies = authState.cookieStorage.cookies(for: authState.endpoint), !cookies.isEmpty {
-                let cookieHeaders = HTTPCookie.requestHeaderFields(with: cookies)
-                for (k, v) in cookieHeaders {
+                for (k, v) in HTTPCookie.requestHeaderFields(with: cookies) {
                     request.setValue(v, forHTTPHeaderField: k)
                 }
             }
@@ -277,9 +292,19 @@ public actor AppleStoreClient {
                 authState.pod = podVal
             }
 
-            if [301, 302, 303, 307, 308].contains(response.statusCode) {
+            // 1. Handle Apple Store AMD provisioning actions (RP / SP / S) via native AMSAnisette
+            if let amdAction = headerValue("x-apple-amd-action", in: headers), !amdAction.isEmpty {
+                if amdActionRetries < 3 {
+                    amdActionRetries += 1
+                    _ = await handleNativeAMDAction(response: response)
+                    continue
+                }
+            }
+
+            // 2. Follow explicit Apple HTTPS redirects while preserving POST + SAP + AMD
+            if [301, 302, 303, 307, 308].contains(response.statusCode),
+               let location = headerValue("location", in: headers), !location.isEmpty {
                 guard redirects < 4,
-                      let location = headerValue("location", in: headers),
                       let resolved = URL(string: location, relativeTo: authState.endpoint)?.absoluteURL,
                       resolved.scheme?.lowercased() == "https",
                       let host = resolved.host?.lowercased(),
@@ -287,10 +312,39 @@ public actor AppleStoreClient {
                     pendingAuth = nil
                     throw StoreError.invalidResponse("Invalid redirect during Apple authentication (HTTP \(response.statusCode)).")
                 }
-                authState.endpoint = resolved
+                authState.endpoint = (try? normalizeAuthEndpoint(resolved.absoluteString, guid: guid)) ?? resolved
                 pendingAuth = authState
                 redirects += 1
                 continue
+            }
+
+            // 3. Handle Apple edge transient/attestation rejections (204, 301/302 without Location, 403, 404, 429, 5xx)
+            let isEdgeRejection = [204, 301, 302, 403, 404, 429, 500, 502, 503, 504].contains(response.statusCode)
+            if isEdgeRejection {
+                if transientRetries < 2 {
+                    transientRetries += 1
+                    // Alternate between native fast and legacy buy endpoint on retry
+                    if authState.endpoint.host?.lowercased() == "buy.itunes.apple.com" {
+                        if let alt = try? normalizeAuthEndpoint("https://auth.itunes.apple.com/auth/v1/native/fast/", guid: guid) {
+                            authState.endpoint = alt
+                        }
+                    } else if authState.endpoint.host?.lowercased() == "auth.itunes.apple.com" {
+                        if let alt = try? normalizeAuthEndpoint("https://buy.itunes.apple.com/WebObjects/MZFinance.woa/wa/authenticate/", guid: guid) {
+                            authState.endpoint = alt
+                        }
+                    }
+                    try? await Task.sleep(nanoseconds: 1_200_000_000)
+                    continue
+                }
+
+                pendingAuth = nil
+                if amdHeaders.isEmpty {
+                    let reason = lastAttestationError ?? "Native AMSAnisette returned no X-Apple-AMD headers."
+                    throw StoreError.invalidResponse(
+                        "Apple rejected sign-in (HTTP \(response.statusCode)) because Device Attestation headers were missing. Install the TrollStore `.tipa` build for native attestation. (\(reason))"
+                    )
+                }
+                throw StoreError.networkFailure("Apple authentication returned HTTP \(response.statusCode) after retries.")
             }
 
             guard response.statusCode == 200 else {
@@ -316,8 +370,8 @@ public actor AppleStoreClient {
             }
 
             if failureType == "-5000" {
-                if !retried {
-                    retried = true
+                if attemptNumber == 1 {
+                    attemptNumber = 2
                     continue
                 }
                 pendingAuth = nil
@@ -359,7 +413,7 @@ public actor AppleStoreClient {
         }
 
         pendingAuth = nil
-        throw StoreError.invalidResponse("Authentication redirect limit exceeded.")
+        throw StoreError.invalidResponse("Authentication attempt limit exceeded.")
     }
 
     // MARK: - Purchase Free App License
@@ -376,7 +430,6 @@ public actor AppleStoreClient {
         do {
             return try await purchaseWithParams(account: account, appID: app.trackId, guid: guid, pricingParameters: "STDQ")
         } catch StoreError.itemTemporarilyUnavailable {
-            // Fallback to GAME pricing parameter (Apple Arcade / some game titles)
             return try await purchaseWithParams(account: account, appID: app.trackId, guid: guid, pricingParameters: "GAME")
         }
     }
@@ -410,6 +463,11 @@ public actor AppleStoreClient {
         let bodyData = try PropertyListSerialization.data(fromPropertyList: payload, format: .xml, options: 0)
         var request = makeAuthenticatedRequest(url: url, body: bodyData, account: account)
 
+        let (amdHeaders, _) = await fetchNativeAttestationHeaders(for: request)
+        for (k, v) in amdHeaders {
+            request.setValue(v, forHTTPHeaderField: k)
+        }
+
         let cookieStorage = makeCookieStorage(from: account.cookiesData)
         attachCookies(from: cookieStorage, for: url, to: &request)
 
@@ -430,7 +488,7 @@ public actor AppleStoreClient {
         return updated
     }
 
-    // MARK: - Version History & Download Metadata
+    // MARK: - Version History & Download Metadata (with ent/download + kbsync)
 
     public func fetchVersionIdentifiers(
         account: StoreAccount,
@@ -452,30 +510,41 @@ public actor AppleStoreClient {
         externalVersionID: String? = nil,
         guid: String
     ) async throws -> (StoreDownloadPayload, StoreAccount) {
-        let host = buyHost(for: account)
-        let primaryURLString = "https://\(host)/WebObjects/MZFinance.woa/wa/volumeStoreDownloadProduct?guid=\(guid)"
+        let kbsyncData = await fetchKeybagSyncData(dsid: UInt64(account.dsid) ?? 0)
+        let kbsyncBase64 = kbsyncData?.base64EncodedString()
 
         var candidateURLs: [URL] = []
-        if let primary = URL(string: primaryURLString) {
-            candidateURLs.append(primary)
-        }
+
+        // Prefer bag's `ent/download` first when native FairPlay kbsync is available (returns full SINFs post-Nov 2026)
         if let bag = try? await fetchBagDictionary(guid: guid) {
+            if let rawEnt = (bag["urlBag"] as? [String: Any])?["volumeStoreDownloadProduct"] as? String
+                ?? bag["volumeStoreDownloadProduct"] as? String,
+               let url = appendGUID(guid, to: rawEnt),
+               kbsyncBase64 != nil {
+                candidateURLs.append(url)
+            }
+            let host = buyHost(for: account)
+            if let legacy = URL(string: "https://\(host)/WebObjects/MZFinance.woa/wa/volumeStoreDownloadProduct?guid=\(guid)"),
+               !candidateURLs.contains(legacy) {
+                candidateURLs.append(legacy)
+            }
             for key in ["volumeStoreDownloadProduct", "redownloadProduct"] {
                 if let raw = (bag["urlBag"] as? [String: Any])?[key] as? String ?? bag[key] as? String,
-                   var comps = URLComponents(string: raw) {
-                    var items = comps.queryItems ?? []
-                    items.removeAll { $0.name == "guid" }
-                    items.append(URLQueryItem(name: "guid", value: guid))
-                    comps.queryItems = items
-                    if let url = comps.url, !candidateURLs.contains(url) {
-                        candidateURLs.append(url)
-                    }
+                   let url = appendGUID(guid, to: raw),
+                   !candidateURLs.contains(url) {
+                    candidateURLs.append(url)
                 }
+            }
+        } else {
+            let host = buyHost(for: account)
+            if let legacy = URL(string: "https://\(host)/WebObjects/MZFinance.woa/wa/volumeStoreDownloadProduct?guid=\(guid)") {
+                candidateURLs.append(legacy)
             }
         }
 
         let cookieStorage = makeCookieStorage(from: account.cookiesData)
         var lastError: Error = StoreError.noDownloadDataFound
+        var fallbackWithoutSinf: (StoreDownloadPayload, StoreAccount)?
 
         for url in candidateURLs {
             var payload: [String: Any] = [
@@ -483,6 +552,9 @@ public actor AppleStoreClient {
                 "guid": guid,
                 "salableAdamId": String(app.trackId)
             ]
+            if let kbsyncBase64, url.path.localizedCaseInsensitiveContains("ent/download") {
+                payload["kbsync"] = kbsyncBase64
+            }
             if let verID = externalVersionID?.trimmingCharacters(in: .whitespacesAndNewlines), !verID.isEmpty {
                 if url.path.localizedCaseInsensitiveContains("redownload") {
                     payload["appExtVrsId"] = verID
@@ -493,6 +565,11 @@ public actor AppleStoreClient {
 
             let bodyData = try PropertyListSerialization.data(fromPropertyList: payload, format: .xml, options: 0)
             var request = makeAuthenticatedRequest(url: url, body: bodyData, account: account)
+
+            let (amdHeaders, _) = await fetchNativeAttestationHeaders(for: request)
+            for (k, v) in amdHeaders {
+                request.setValue(v, forHTTPHeaderField: k)
+            }
             attachCookies(from: cookieStorage, for: url, to: &request)
 
             do {
@@ -505,7 +582,14 @@ public actor AppleStoreClient {
                 let parsed = try AppleStoreResponseParser.parseDownloadResponse(data: data)
                 var updated = account
                 updated.cookiesData = encodeCookies(from: cookieStorage)
-                return (parsed, updated)
+
+                if !parsed.sinfs.isEmpty {
+                    return (parsed, updated)
+                }
+                // Keep as fallback if another endpoint returns full SINFs
+                if fallbackWithoutSinf == nil {
+                    fallbackWithoutSinf = (parsed, updated)
+                }
             } catch StoreError.licenseRequired {
                 throw StoreError.licenseRequired
             } catch StoreError.passwordTokenExpired {
@@ -515,10 +599,46 @@ public actor AppleStoreClient {
             }
         }
 
+        if let fallbackWithoutSinf {
+            return fallbackWithoutSinf
+        }
         throw lastError
     }
 
+    // MARK: - Native Attestation Bridge Wrappers (Background Thread)
+
+    private func fetchNativeAttestationHeaders(for request: URLRequest) async -> ([String: String], String?) {
+        await Task.detached(priority: .userInitiated) {
+            var err: NSError?
+            let headers = IPADLOSSNativeAttestation.attestationHeaders(for: request, error: &err)
+            return (headers, err?.localizedDescription)
+        }.value
+    }
+
+    private func handleNativeAMDAction(response: HTTPURLResponse) async -> Bool {
+        await Task.detached(priority: .userInitiated) {
+            var err: NSError?
+            return IPADLOSSNativeAttestation.handleAMDResponse(response, error: &err)
+        }.value
+    }
+
+    private func fetchKeybagSyncData(dsid: UInt64) async -> Data? {
+        await Task.detached(priority: .userInitiated) {
+            var err: NSError?
+            return IPADLOSSNativeAttestation.keybagSyncData(forDSID: dsid, error: &err)
+        }.value
+    }
+
     // MARK: - Helpers
+
+    private func appendGUID(_ guid: String, to rawURL: String) -> URL? {
+        guard var comps = URLComponents(string: rawURL) else { return nil }
+        var items = comps.queryItems ?? []
+        items.removeAll { $0.name == "guid" }
+        items.append(URLQueryItem(name: "guid", value: guid))
+        comps.queryItems = items
+        return comps.url
+    }
 
     private func buyHost(for account: StoreAccount) -> String {
         if let pod = account.pod?.trimmingCharacters(in: .whitespacesAndNewlines), !pod.isEmpty {

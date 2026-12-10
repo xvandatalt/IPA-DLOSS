@@ -67,7 +67,7 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
 
-      - name: Package IPA & verify bundle integrity
+      - name: Package IPA & TrollStore TIPA (ldid entitlements)
         run: |
           APP_PATH="build-release/Build/Products/Release-iphoneos/IPA-DLOSS.app"
           test -d "$APP_PATH"
@@ -83,13 +83,26 @@ jobs:
             exit 1
           fi
 
-          rm -rf dist IPA-DLOSS.ipa IPA-DLOSS.tipa SHA256SUMS.txt
-          mkdir -p dist/Payload
-          cp -R "$APP_PATH" dist/Payload/
-          (cd dist && zip -r -9 ../IPA-DLOSS.ipa Payload)
-          cp IPA-DLOSS.ipa IPA-DLOSS.tipa
-          shasum -a 256 IPA-DLOSS.ipa IPA-DLOSS.tipa > SHA256SUMS.txt
-          ls -lh IPA-DLOSS.ipa
+          rm -rf dist-ipa dist-trollstore IPA-DLOSS.ipa IPA-DLOSS-TrollStore.tipa SHA256SUMS.txt
+
+          # 1. Unsigned IPA for standard sideloading (AltStore / SideStore / Sideloadly)
+          mkdir -p dist-ipa/Payload
+          cp -R "$APP_PATH" dist-ipa/Payload/
+          (cd dist-ipa && zip -r -9 ../IPA-DLOSS.ipa Payload)
+
+          # 2. TrollStore TIPA signed with ldid + Resources/TrollStore.entitlements
+          mkdir -p dist-trollstore/Payload
+          cp -R "$APP_PATH" dist-trollstore/Payload/
+          LDID_ARCH=$(uname -m)
+          curl -fsSL "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_${LDID_ARCH}" -o /tmp/ldid
+          chmod +x /tmp/ldid
+          /tmp/ldid -SResources/TrollStore.entitlements dist-trollstore/Payload/IPA-DLOSS.app/IPA-DLOSS
+          /tmp/ldid -e dist-trollstore/Payload/IPA-DLOSS.app/IPA-DLOSS | grep -q "com.apple.adid"
+          /tmp/ldid -e dist-trollstore/Payload/IPA-DLOSS.app/IPA-DLOSS | grep -q "com.apple.private.security.no-sandbox"
+          (cd dist-trollstore && zip -r -9 ../IPA-DLOSS-TrollStore.tipa Payload)
+
+          shasum -a 256 IPA-DLOSS.ipa IPA-DLOSS-TrollStore.tipa > SHA256SUMS.txt
+          ls -lh IPA-DLOSS.ipa IPA-DLOSS-TrollStore.tipa
           cat SHA256SUMS.txt
 
       - name: Upload IPA build artifact
@@ -98,7 +111,7 @@ jobs:
           name: IPA-DLOSS-ipa
           path: |
             IPA-DLOSS.ipa
-            IPA-DLOSS.tipa
+            IPA-DLOSS-TrollStore.tipa
             SHA256SUMS.txt
 
       - name: Publish GitHub Release on version tag
@@ -108,7 +121,7 @@ jobs:
           generate_release_notes: true
           files: |
             IPA-DLOSS.ipa
-            IPA-DLOSS.tipa
+            IPA-DLOSS-TrollStore.tipa
             SHA256SUMS.txt
 
   unit-tests:
