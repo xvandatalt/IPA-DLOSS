@@ -27,6 +27,8 @@ public actor AppleStoreClient {
         var endpoint: URL
         var storefrontID: String
         var pod: String?
+        let finishProvisioningURL: String
+        let syncMachineURL: String
         let cookieStorage: HTTPCookieStorage
     }
 
@@ -157,39 +159,48 @@ public actor AppleStoreClient {
         return dict
     }
 
-    private func normalizeAuthEndpoint(_ rawURLString: String, guid: String) throws -> URL {
+    private func normalizeAuthEndpoint(_ rawURLString: String) throws -> URL {
         guard var comps = URLComponents(string: rawURLString),
               let host = comps.host?.lowercased() else {
             throw StoreError.invalidURL
         }
 
+        // Match Apple Configurator / ipatool v2.8.1:
+        // - Legacy buy.itunes.apple.com requires trailing slash on /authenticate/
+        // - Native auth.itunes.apple.com/auth/v1/native MUST retain its exact path with NO /fast/ and NO ?guid= query!
         if host == "buy.itunes.apple.com" || host.hasSuffix("-buy.itunes.apple.com") {
             if comps.path == "/WebObjects/MZFinance.woa/wa/authenticate" {
                 comps.path = "/WebObjects/MZFinance.woa/wa/authenticate/"
             }
-        } else if host == "auth.itunes.apple.com" {
-            if comps.path.hasPrefix("/auth/v1/native") {
-                comps.path = "/auth/v1/native/fast/"
-            }
         }
-
-        var queryItems = comps.queryItems ?? []
-        queryItems.removeAll { $0.name == "guid" }
-        queryItems.append(URLQueryItem(name: "guid", value: guid))
-        comps.queryItems = queryItems
 
         guard let url = comps.url else { throw StoreError.invalidURL }
         return url
     }
 
-    private func resolveAuthEndpoint(from bag: [String: Any], guid: String) throws -> URL {
-        let rawURLString = (bag["urlBag"] as? [String: Any])?["authenticateAccount"] as? String
-            ?? bag["authenticateAccount"] as? String
-            ?? "https://auth.itunes.apple.com/auth/v1/native/fast/"
-        return try normalizeAuthEndpoint(rawURLString, guid: guid)
+    private func bagStringValue(_ key: String, in bag: [String: Any]) -> String? {
+        if let nested = (bag["urlBag"] as? [String: Any])?[key] as? String, !nested.isEmpty {
+            return nested
+        }
+        if let top = bag[key] as? String, !top.isEmpty {
+            return top
+        }
+        return nil
+    }
+
+    private func resolveAuthEndpoint(from bag: [String: Any]) throws -> URL {
+        let rawURLString = bagStringValue("authenticateAccount", in: bag)
+            ?? "https://auth.itunes.apple.com/auth/v1/native"
+        return try normalizeAuthEndpoint(rawURLString)
     }
 
     // MARK: - SAP v200 + Native AMSAnisette Attested Authentication
+
+    private enum AttestationStage: String {
+        case storeAMD = "store-amd"
+        case machineFull = "machine-full"
+        case machineStripped = "machine-stripped-rp"
+    }
 
     public func authenticate(
         email: String,
@@ -210,7 +221,11 @@ public actor AppleStoreClient {
             authState = existing
         } else {
             let bag = try await fetchBagDictionary(guid: guid)
-            let endpoint = try resolveAuthEndpoint(from: bag, guid: guid)
+            let endpoint = try resolveAuthEndpoint(from: bag)
+            let finishURL = bagStringValue("amd-finish-provisioning", in: bag)
+                ?? "https://auth.itunes.apple.com/auth/v1/otp/1.5/finish"
+            let syncURL = bagStringValue("amd-sync-machine", in: bag)
+                ?? "https://auth.itunes.apple.com/auth/v1/otp/1.5/sync"
             let sapSigner = try await SAPSigner.connect(
                 userAgent: Self.defaultUserAgent,
                 session: session
@@ -222,6 +237,8 @@ public actor AppleStoreClient {
                 endpoint: endpoint,
                 storefrontID: storefrontID,
                 pod: nil,
+                finishProvisioningURL: finishURL,
+                syncMachineURL: syncURL,
                 cookieStorage: cookieStorage
             )
             pendingAuth = authState
@@ -244,8 +261,9 @@ public actor AppleStoreClient {
         var amdActionRetries = 0
         var transientRetries = 0
         var lastAttestationError: String?
+        var attestationStage: AttestationStage = .storeAMD
 
-        for _ in 0..<10 {
+        for _ in 0..<12 {
             let params: [String: String] = [
                 "appleId": normalizedEmail,
                 "attempt": String(attemptNumber),
@@ -262,13 +280,37 @@ public actor AppleStoreClient {
             request.httpBody = bodyData
             request.setValue(Self.defaultUserAgent, forHTTPHeaderField: "User-Agent")
             request.setValue("application/x-apple-plist", forHTTPHeaderField: "Content-Type")
+            request.setValue("*/*", forHTTPHeaderField: "Accept")
+            request.setValue("\(authState.storefrontID)-1,29", forHTTPHeaderField: "X-Apple-Store-Front")
             request.setValue(signature.base64EncodedString(), forHTTPHeaderField: "X-Apple-ActionSignature")
 
-            // Attach native iOS AppleMediaServices / AuthKit device attestation headers (X-Apple-AMD / X-Apple-AMD-M)
-            let (amdHeaders, amdErr) = await fetchNativeAttestationHeaders(for: request)
-            if let amdErr {
-                lastAttestationError = amdErr
+            // Select attestation headers matching Apple Configurator / ipatool v2.8.1 flow:
+            // 1. storeAMD: genuine AMSAnisette Type-2 (X-Apple-AMD + X-Apple-AMD-M) if already provisioned
+            // 2. machineFull: AuthKit + AKDevice + X-Apple-I-MD-LU (triggers X-Apple-AMD-Action: RP)
+            // 3. machineStripped: after RP, strips X-Apple-AMD / X-Apple-AMD-M / X-Apple-I-MD-RINFO (triggers SP)
+            var amdHeaders: [String: String] = [:]
+            switch attestationStage {
+            case .storeAMD:
+                let (storeHeaders, storeErr) = await fetchNativeStoreAMDHeaders(for: request)
+                if !storeHeaders.isEmpty {
+                    amdHeaders = storeHeaders
+                } else {
+                    if let storeErr { lastAttestationError = storeErr }
+                    attestationStage = .machineFull
+                    let (machHeaders, machErr) = await fetchNativeMachineHeaders(strippingMD: false)
+                    amdHeaders = machHeaders
+                    if let machErr { lastAttestationError = machErr }
+                }
+            case .machineFull:
+                let (machHeaders, machErr) = await fetchNativeMachineHeaders(strippingMD: false)
+                amdHeaders = machHeaders
+                if let machErr { lastAttestationError = machErr }
+            case .machineStripped:
+                let (machHeaders, machErr) = await fetchNativeMachineHeaders(strippingMD: true)
+                amdHeaders = machHeaders
+                if let machErr { lastAttestationError = machErr }
             }
+
             for (headerKey, headerVal) in amdHeaders {
                 request.setValue(headerVal, forHTTPHeaderField: headerKey)
             }
@@ -292,11 +334,53 @@ public actor AppleStoreClient {
                 authState.pod = podVal
             }
 
-            // 1. Handle Apple Store AMD provisioning actions (RP / SP / S) via native AMSAnisette
-            if let amdAction = headerValue("x-apple-amd-action", in: headers), !amdAction.isEmpty {
-                if amdActionRetries < 3 {
-                    amdActionRetries += 1
-                    _ = await handleNativeAMDAction(response: response)
+            // 1. Handle Apple Store AMD provisioning actions (RP -> SP -> Type-2 proof, or SM)
+            if let rawAction = headerValue("x-apple-amd-action", in: headers)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !rawAction.isEmpty {
+                let actionUpper = rawAction.uppercased()
+                let actionData = headerValue("x-apple-amd-data", in: headers)
+                guard amdActionRetries < 4 else {
+                    pendingAuth = nil
+                    throw StoreError.invalidResponse("Apple kept requesting AMD action '\(actionUpper)' after retries.")
+                }
+                amdActionRetries += 1
+
+                if actionUpper == "RP" {
+                    // Erase any stale Type-2 slot and retry WITHOUT X-Apple-AMD / X-Apple-AMD-M / X-Apple-I-MD-RINFO
+                    _ = await performNativeStoreProvisioning(
+                        actionName: "RP",
+                        actionDataBase64: actionData,
+                        finishURL: authState.finishProvisioningURL,
+                        syncURL: authState.syncMachineURL
+                    )
+                    attestationStage = .machineStripped
+                    continue
+                } else if actionUpper == "SP" {
+                    let (ok, provErr) = await performNativeStoreProvisioning(
+                        actionName: "SP",
+                        actionDataBase64: actionData,
+                        finishURL: authState.finishProvisioningURL,
+                        syncURL: authState.syncMachineURL
+                    )
+                    if !ok {
+                        pendingAuth = nil
+                        throw StoreError.invalidResponse(
+                            "Apple Store Type-2 provisioning (SP) failed: \(provErr ?? "AMSAnisetteProvisionTask returned false")."
+                        )
+                    }
+                    attestationStage = .storeAMD
+                    continue
+                } else {
+                    let (ok, syncErr) = await performNativeStoreProvisioning(
+                        actionName: actionUpper,
+                        actionDataBase64: actionData,
+                        finishURL: authState.finishProvisioningURL,
+                        syncURL: authState.syncMachineURL
+                    )
+                    if !ok, let syncErr {
+                        lastAttestationError = syncErr
+                    }
+                    attestationStage = .storeAMD
                     continue
                 }
             }
@@ -312,7 +396,7 @@ public actor AppleStoreClient {
                     pendingAuth = nil
                     throw StoreError.invalidResponse("Invalid redirect during Apple authentication (HTTP \(response.statusCode)).")
                 }
-                authState.endpoint = (try? normalizeAuthEndpoint(resolved.absoluteString, guid: guid)) ?? resolved
+                authState.endpoint = (try? normalizeAuthEndpoint(resolved.absoluteString)) ?? resolved
                 pendingAuth = authState
                 redirects += 1
                 continue
@@ -323,17 +407,7 @@ public actor AppleStoreClient {
             if isEdgeRejection {
                 if transientRetries < 2 {
                     transientRetries += 1
-                    // Alternate between native fast and legacy buy endpoint on retry
-                    if authState.endpoint.host?.lowercased() == "buy.itunes.apple.com" {
-                        if let alt = try? normalizeAuthEndpoint("https://auth.itunes.apple.com/auth/v1/native/fast/", guid: guid) {
-                            authState.endpoint = alt
-                        }
-                    } else if authState.endpoint.host?.lowercased() == "auth.itunes.apple.com" {
-                        if let alt = try? normalizeAuthEndpoint("https://buy.itunes.apple.com/WebObjects/MZFinance.woa/wa/authenticate/", guid: guid) {
-                            authState.endpoint = alt
-                        }
-                    }
-                    try? await Task.sleep(nanoseconds: 1_200_000_000)
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
                     continue
                 }
 
@@ -345,9 +419,10 @@ public actor AppleStoreClient {
                     )
                 }
                 let keysSummary = amdHeaders.keys.sorted().joined(separator: ",")
-                let hostPath = "\(authState.endpoint.host ?? "")\(authState.endpoint.path)"
+                let fullURL = authState.endpoint.absoluteString
+                let amdActionHdr = headerValue("x-apple-amd-action", in: headers) ?? "none"
                 throw StoreError.networkFailure(
-                    "Apple authentication returned HTTP \(response.statusCode) at \(hostPath) (AMD headers: [\(keysSummary)])."
+                    "Apple authentication returned HTTP \(response.statusCode) at \(fullURL) [stage=\(attestationStage.rawValue), amdAction=\(amdActionHdr), hdrs=\(amdHeaders.count): \(keysSummary)]."
                 )
             }
 
@@ -611,11 +686,53 @@ public actor AppleStoreClient {
 
     // MARK: - Native Attestation Bridge Wrappers (Background Thread)
 
+    private func fetchNativeStoreAMDHeaders(for request: URLRequest) async -> ([String: String], String?) {
+        await Task.detached(priority: .userInitiated) {
+            var err: NSError?
+            let headers = IPADLOSSNativeAttestation.storeAMDHeaders(for: request, error: &err)
+            return (headers, err?.localizedDescription)
+        }.value
+    }
+
+    private func fetchNativeMachineHeaders(strippingMD: Bool) async -> ([String: String], String?) {
+        await Task.detached(priority: .userInitiated) {
+            var err: NSError?
+            let headers = IPADLOSSNativeAttestation.machineAnisetteHeaders(strippingMD: strippingMD, error: &err)
+            return (headers, err?.localizedDescription)
+        }.value
+    }
+
     private func fetchNativeAttestationHeaders(for request: URLRequest) async -> ([String: String], String?) {
         await Task.detached(priority: .userInitiated) {
             var err: NSError?
             let headers = IPADLOSSNativeAttestation.attestationHeaders(for: request, error: &err)
             return (headers, err?.localizedDescription)
+        }.value
+    }
+
+    private func performNativeStoreProvisioning(
+        actionName: String,
+        actionDataBase64: String?,
+        finishURL: String,
+        syncURL: String
+    ) async -> (Bool, String?) {
+        await Task.detached(priority: .userInitiated) {
+            do {
+                try IPADLOSSNativeAttestation.provisionStoreAnisette(
+                    actionName: actionName,
+                    actionDataBase64: actionDataBase64,
+                    finishURL: finishURL,
+                    syncURL: syncURL
+                )
+                return (true, nil)
+            } catch {
+                let ns = error as NSError
+                let reason = ns.localizedFailureReason
+                if let reason, !reason.isEmpty {
+                    return (false, "\(ns.localizedDescription) (\(reason)) [\(ns.domain):\(ns.code)]")
+                }
+                return (false, "\(ns.localizedDescription) [\(ns.domain):\(ns.code)]")
+            }
         }.value
     }
 

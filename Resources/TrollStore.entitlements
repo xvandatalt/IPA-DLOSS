@@ -28,6 +28,19 @@
 	<true/>
 	<key>com.apple.itunesstored.private</key>
 	<true/>
+	<key>com.apple.private.MobileGestalt.AllowedProtectedKeys</key>
+	<array>
+		<string>UniqueDeviceID</string>
+		<string>UniqueChipID</string>
+		<string>DieId</string>
+		<string>SerialNumber</string>
+		<string>WifiAddress</string>
+		<string>BluetoothAddress</string>
+		<string>EthernetMacAddress</string>
+		<string>ProductType</string>
+		<string>HardwarePlatform</string>
+		<string>DeviceClass</string>
+	</array>
 	<key>com.apple.security.exception.mach-lookup.global-name</key>
 	<array>
 		<string>com.apple.adid</string>
